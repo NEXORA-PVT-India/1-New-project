@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#000000">
+  <meta name="description" content="ABLE Heat Engineering accounting workspace.">
+  <title>ABLE Heat Engineering | Workspace</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/workspace/assets/css/workspace.css">
+  <link rel="stylesheet" href="/workspace/assets/css/workspace-security.css">
+</head>
+<body>
+  <div class="lp-progress-bar" id="lp-progress-bar" aria-hidden="true"></div>
+  <div class="lp-page-loader" id="lp-page-loader" aria-live="polite" aria-busy="false">
+    <div aria-hidden="true" class="lp-loader-emblem"><span class="lp-loader-ring"></span><span class="lp-loader-glyph">₹</span></div>
+    <div class="lp-loader-text" id="lp-loader-text">Loading...</div>
+  </div>
+  <div class="landing-host" id="landing-host" hidden>
+    <div class="landing-bg-layer" aria-hidden="true">
+      <div class="lp-ambient-orb lp-ambient-orb-1"></div><div class="lp-ambient-orb lp-ambient-orb-2"></div><div class="lp-ambient-orb lp-ambient-orb-3"></div><div class="lp-grid-vignette"></div>
+    </div>
+    <div class="landing-content" id="landing-content"></div>
+  </div>
+  <div class="app-shell" id="shell" hidden>
+    <div class="sidebar-scrim" id="sidebar-scrim" onclick="toggleNav(false)"></div>
+    <aside class="sidebar-host" id="sidebar-host" aria-label="Workspace navigation"></aside>
+    <div class="shell-main-col">
+      <div class="mobile-nav-host" id="mobile-nav-host"></div>
+      <main class="app-main" id="main" tabindex="-1"></main>
+    </div>
+  </div>
+  <div class="modal-root" id="modal-root" hidden aria-hidden="true"></div>
+  <div class="toast-host" id="toast-host" hidden></div>
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js" integrity="sha384-EnyY0/GSHQGSxSgMwaIPzSESbqoOLSexfnSMN2AP+39Ckmn92stwABZynq1JyzdT" crossorigin="anonymous"></script>
+  <script src="/workspace/assets/js/workspace.js" defer></script>
+</body>
+</html>
