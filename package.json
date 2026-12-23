@@ -1,0 +1,22 @@
+{
+  "name": "able-heat-engineering-workspace",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20.6.0"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env ledgernest_supabase_ready/server.js",
+    "dev": "node ledgernest_supabase_ready/server.js",
+    "build": "npm run check",
+    "lint": "npm run check",
+    "check": "node --check ledgernest_supabase_ready/server.js && node --check ledgernest_supabase_ready/src/supabaseClient.js && node --check ledgernest_supabase_ready/src/server/middleware/security.js && node --check ledgernest_supabase_ready/src/server/middleware/supabase-auth.js && node --check ledgernest_supabase_ready/src/server/routes/sheets.js && node --check ledgernest_supabase_ready/src/server/services/apps-script.js && node --check ledgernest_supabase_ready/workspace/assets/js/workspace.js && node --check ledgernest_supabase_ready/workspace/assets/js/supabase-bridge.js && node --check ledgernest_supabase_ready/public/assets/js/auth.js && node --check ledgernest_supabase_ready/public/assets/js/site.js && node --check ledgernest_supabase_ready/public/assets/js/motion.js"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.121.0",
+    "express": "^5.3.0",
+    "express-rate-limit": "^8.7.6",
+    "helmet": "^9.0.0"
+  }
+}

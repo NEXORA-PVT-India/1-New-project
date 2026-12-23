@@ -1,288 +1,277 @@
--- Supabase starter schema for tenant-scoped accounting.
--- This file creates schema and policies only. It inserts NO demo or sample data.
+-- ABLE Heat Engineering — Complete Supabase Schema & RLS Policies
+-- Copy and paste this entire script into your Supabase SQL Editor and click "Run".
 
 create extension if not exists pgcrypto;
 
+-- Automatically keep updated_at current on every update
+create or replace function public.set_updated_at()
+returns trigger
+language plpgsql
+as $$
+begin
+  new.updated_at = now();
+  return new;
+end;
+$$;
+
+-- 1. Business workspace settings & configuration (1 row per user)
 create table if not exists public.workspaces (
   id uuid primary key default gen_random_uuid(),
-  name text not null check (length(trim(name)) between 1 and 160),
-  created_by uuid not null references auth.users(id) on delete restrict,
+  user_id uuid not null unique references auth.users(id) on delete cascade,
+  name text not null default 'ABLE Heat Engineering',
+  home_state text not null default '33',
+  gstin text not null default '',
+  pan text not null default '',
+  tan text not null default '',
+  basis text not null default 'Accrual',
+  gst_rates jsonb not null default '[0,5,18,40]'::jsonb,
+  extra_gstins jsonb not null default '[]'::jsonb,
+  tds_cfg jsonb not null default '{}'::jsonb,
+  lock_date text not null default '',
+  sheet_url text not null default '',
+  sheet_auto boolean not null default false,
+  sheet_last_sync bigint,
+  sheet_last_error text not null default '',
+  sheet_last_counts jsonb,
+  billing jsonb not null default '{"plan":"","cycle":"Monthly","status":"Active","provider":""}'::jsonb,
+  alerts jsonb not null default '{"cashMin":0,"overdueDays":30,"weeklySummary":false}'::jsonb,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
 
-create table if not exists public.workspace_members (
-  id uuid primary key default gen_random_uuid(),
-  workspace_id uuid not null references public.workspaces(id) on delete cascade,
-  user_id uuid not null references auth.users(id) on delete cascade,
-  role text not null check (role in ('owner','admin','bookkeeper','accountant','viewer')),
-  created_at timestamptz not null default now(),
-  unique (workspace_id, user_id)
-);
-
+-- 2. Chart of accounts
 create table if not exists public.chart_of_accounts (
   id uuid primary key default gen_random_uuid(),
-  workspace_id uuid not null references public.workspaces(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
   code text not null,
   name text not null,
-  account_type text not null check (account_type in ('asset','liability','equity','income','expense')),
+  account_type text not null check (account_type in ('A','L','Q','I','E')),
   is_system boolean not null default false,
   is_active boolean not null default true,
   created_at timestamptz not null default now(),
-  unique (workspace_id, code)
+  updated_at timestamptz not null default now(),
+  unique (user_id, code)
 );
 
+-- 3. Posted vouchers, expenses & journal entries
 create table if not exists public.vouchers (
   id uuid primary key default gen_random_uuid(),
-  workspace_id uuid not null references public.workspaces(id) on delete cascade,
-  voucher_number text not null,
-  voucher_type text not null,
-  voucher_date date not null,
-  party_name text,
-  narration text,
-  status text not null default 'draft' check (status in ('draft','posted','reversed')),
-  created_by uuid not null references auth.users(id) on delete restrict,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  entry_no text not null,
+  entry_date date not null,
+  entry_type text not null,
+  party text not null default '',
+  gstin text not null default '',
+  pos text not null default '',
+  narration text not null default '',
+  lines jsonb not null default '[]'::jsonb,
+  meta jsonb not null default '{}'::jsonb,
+  party_kind text,
+  party_amount bigint not null default 0,
+  due_date text not null default '',
+  invoice_no text not null default '',
+  auto_reverse_date text not null default '',
+  attachment_ref text not null default '',
+  source text not null default '',
+  import_ref text not null default '',
+  total_paise bigint not null default 0,
+  status text not null default 'POSTED',
+  rev_by uuid,
+  rev_of uuid,
+  created_by_name text not null default '',
   created_at timestamptz not null default now(),
-  unique (workspace_id, voucher_number)
+  updated_at timestamptz not null default now()
 );
 
-create table if not exists public.voucher_lines (
+-- 4. Unposted voucher & expense drafts
+create table if not exists public.voucher_drafts (
   id uuid primary key default gen_random_uuid(),
-  voucher_id uuid not null references public.vouchers(id) on delete cascade,
-  account_id uuid not null references public.chart_of_accounts(id) on delete restrict,
-  debit_paise bigint not null default 0 check (debit_paise >= 0),
-  credit_paise bigint not null default 0 check (credit_paise >= 0),
-  narration text,
-  check ((debit_paise > 0 and credit_paise = 0) or (credit_paise > 0 and debit_paise = 0))
+  user_id uuid not null references auth.users(id) on delete cascade,
+  kind text not null default 'VOUCHER',
+  payload jsonb not null default '{}'::jsonb,
+  updated_by text not null default '',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
 );
 
+-- 5. Customers & vendors
+create table if not exists public.parties (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  name text not null,
+  gstin text not null default '',
+  kind text not null check (kind in ('C','V')),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (user_id, name)
+);
+
+-- 6. Bank statement lines for reconciliation
+create table if not exists public.bank_transactions (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  line_key text not null,
+  account_code text not null,
+  tx_date date not null,
+  description text not null default '',
+  amount_paise bigint not null,
+  matched_entry_id uuid,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (user_id, line_key)
+);
+
+-- 7. Bank auto-post rules
+create table if not exists public.bank_rules (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  keyword text not null,
+  account_code text not null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+-- 8. Recurring journal schedules
+create table if not exists public.recurring_schedules (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  name text not null,
+  frequency text not null check (frequency in ('M','Q','Y')),
+  next_date date not null,
+  debit_code text not null,
+  credit_code text not null,
+  amount numeric(14,2) not null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+-- 9. GSTR-2B reconciliation records
+create table if not exists public.gstr2b_records (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  supplier_gstin text not null default '',
+  invoice_no text not null default '',
+  taxable_paise bigint not null default 0,
+  tax_paise bigint not null default 0,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+-- 10. CSV / Excel / Tally import batches
+create table if not exists public.import_batches (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  file_hash text not null,
+  entry_ids jsonb not null default '[]'::jsonb,
+  undone boolean not null default false,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+-- 11. Private Chart of Accounts templates
+create table if not exists public.coa_templates (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  name text not null,
+  spec text not null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (user_id, name)
+);
+
+-- 12. Team members & roles
+create table if not exists public.team_members (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  member_name text not null,
+  member_email text not null,
+  role text not null check (role in ('OWNER','ADMIN','BOOKKEEPER','ACCOUNTANT','VIEWER')),
+  is_primary_owner boolean not null default false,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (user_id, member_email)
+);
+
+-- 13. Audit activity log
 create table if not exists public.audit_logs (
   id uuid primary key default gen_random_uuid(),
-  workspace_id uuid not null references public.workspaces(id) on delete cascade,
-  actor_user_id uuid not null references auth.users(id) on delete restrict,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  actor_name text not null,
   action text not null,
   entity_type text not null,
-  entity_id uuid,
+  entity_ref text,
   before_state jsonb,
   after_state jsonb,
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
 );
 
-create index if not exists idx_workspace_members_user on public.workspace_members(user_id, workspace_id);
-create index if not exists idx_vouchers_workspace_date on public.vouchers(workspace_id, voucher_date);
-create index if not exists idx_voucher_lines_voucher on public.voucher_lines(voucher_id);
-create index if not exists idx_audit_logs_workspace_created on public.audit_logs(workspace_id, created_at desc);
+-- Indexes
+create index if not exists idx_coa_user on public.chart_of_accounts(user_id, code);
+create index if not exists idx_vouchers_user_date on public.vouchers(user_id, entry_date);
+create index if not exists idx_drafts_user on public.voucher_drafts(user_id, updated_at desc);
+create index if not exists idx_parties_user on public.parties(user_id, name);
+create index if not exists idx_bank_tx_user on public.bank_transactions(user_id, account_code, tx_date);
+create index if not exists idx_bank_rules_user on public.bank_rules(user_id);
+create index if not exists idx_recurring_user on public.recurring_schedules(user_id, next_date);
+create index if not exists idx_g2b_user on public.gstr2b_records(user_id);
+create index if not exists idx_imports_user on public.import_batches(user_id, created_at desc);
+create index if not exists idx_coa_tpl_user on public.coa_templates(user_id);
+create index if not exists idx_team_user on public.team_members(user_id);
+create index if not exists idx_audit_user_created on public.audit_logs(user_id, created_at desc);
 
--- SECURITY DEFINER helpers avoid recursive RLS evaluation on workspace_members.
-create or replace function public.is_workspace_member(target_workspace uuid)
-returns boolean
-language sql
-stable
-security definer
-set search_path = public
-as $$
-  select exists (
-    select 1 from public.workspace_members wm
-    where wm.workspace_id = target_workspace
-      and wm.user_id = auth.uid()
-  );
+-- updated_at triggers & strict owner-only RLS policies for all tables
+do $$
+declare
+  tbl text;
+begin
+  foreach tbl in array array[
+    'workspaces',
+    'chart_of_accounts',
+    'vouchers',
+    'voucher_drafts',
+    'parties',
+    'bank_transactions',
+    'bank_rules',
+    'recurring_schedules',
+    'gstr2b_records',
+    'import_batches',
+    'coa_templates',
+    'team_members',
+    'audit_logs'
+  ]
+  loop
+    execute format('drop trigger if exists trg_%I_updated_at on public.%I', tbl, tbl);
+    execute format(
+      'create trigger trg_%I_updated_at before update on public.%I for each row execute function public.set_updated_at()',
+      tbl, tbl
+    );
+
+    execute format('alter table public.%I enable row level security', tbl);
+
+    execute format('drop policy if exists %I_select_own on public.%I', tbl, tbl);
+    execute format(
+      'create policy %I_select_own on public.%I for select to authenticated using (auth.uid() = user_id)',
+      tbl, tbl
+    );
+
+    execute format('drop policy if exists %I_insert_own on public.%I', tbl, tbl);
+    execute format(
+      'create policy %I_insert_own on public.%I for insert to authenticated with check (auth.uid() = user_id)',
+      tbl, tbl
+    );
+
+    execute format('drop policy if exists %I_update_own on public.%I', tbl, tbl);
+    execute format(
+      'create policy %I_update_own on public.%I for update to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id)',
+      tbl, tbl
+    );
+
+    execute format('drop policy if exists %I_delete_own on public.%I', tbl, tbl);
+    execute format(
+      'create policy %I_delete_own on public.%I for delete to authenticated using (auth.uid() = user_id)',
+      tbl, tbl
+    );
+  end loop;
+end
 $$;
-
-create or replace function public.has_workspace_role(target_workspace uuid, allowed_roles text[])
-returns boolean
-language sql
-stable
-security definer
-set search_path = public
-as $$
-  select exists (
-    select 1 from public.workspace_members wm
-    where wm.workspace_id = target_workspace
-      and wm.user_id = auth.uid()
-      and wm.role = any(allowed_roles)
-  );
-$$;
-
--- Allows the creator to add their own first owner membership despite RLS on
--- workspaces and workspace_members.
-create or replace function public.is_workspace_creator(target_workspace uuid)
-returns boolean
-language sql
-stable
-security definer
-set search_path = public
-as $$
-  select exists (
-    select 1 from public.workspaces w
-    where w.id = target_workspace
-      and w.created_by = auth.uid()
-  );
-$$;
-
-revoke all on function public.is_workspace_member(uuid) from public;
-revoke all on function public.has_workspace_role(uuid, text[]) from public;
-revoke all on function public.is_workspace_creator(uuid) from public;
-grant execute on function public.is_workspace_member(uuid) to authenticated;
-grant execute on function public.has_workspace_role(uuid, text[]) to authenticated;
-grant execute on function public.is_workspace_creator(uuid) to authenticated;
-
-alter table public.workspaces enable row level security;
-alter table public.workspace_members enable row level security;
-alter table public.chart_of_accounts enable row level security;
-alter table public.vouchers enable row level security;
-alter table public.voucher_lines enable row level security;
-alter table public.audit_logs enable row level security;
-
--- Workspaces
-drop policy if exists workspaces_select_member on public.workspaces;
-create policy workspaces_select_member on public.workspaces
-for select to authenticated
-using (public.is_workspace_member(id));
-
-drop policy if exists workspaces_insert_creator on public.workspaces;
-create policy workspaces_insert_creator on public.workspaces
-for insert to authenticated
-with check (created_by = auth.uid());
-
-drop policy if exists workspaces_update_admin on public.workspaces;
-create policy workspaces_update_admin on public.workspaces
-for update to authenticated
-using (public.has_workspace_role(id, array['owner','admin']))
-with check (public.has_workspace_role(id, array['owner','admin']));
-
--- Memberships
-drop policy if exists workspace_members_select on public.workspace_members;
-create policy workspace_members_select on public.workspace_members
-for select to authenticated
-using (user_id = auth.uid() or public.has_workspace_role(workspace_id, array['owner','admin']));
-
-drop policy if exists workspace_members_insert on public.workspace_members;
-create policy workspace_members_insert on public.workspace_members
-for insert to authenticated
-with check (
-  (user_id = auth.uid() and role = 'owner' and public.is_workspace_creator(workspace_id))
-  or (role <> 'owner' and public.has_workspace_role(workspace_id, array['owner','admin']))
-);
-
-drop policy if exists workspace_members_update on public.workspace_members;
-create policy workspace_members_update on public.workspace_members
-for update to authenticated
-using (
-  public.has_workspace_role(workspace_id, array['owner','admin'])
-  and role <> 'owner'
-  and user_id <> auth.uid()
-)
-with check (
-  public.has_workspace_role(workspace_id, array['owner','admin'])
-  and role <> 'owner'
-  and user_id <> auth.uid()
-);
-
-drop policy if exists workspace_members_delete on public.workspace_members;
-create policy workspace_members_delete on public.workspace_members
-for delete to authenticated
-using (
-  public.has_workspace_role(workspace_id, array['owner'])
-  and role <> 'owner'
-  and user_id <> auth.uid()
-);
-
--- Chart of Accounts
-drop policy if exists chart_accounts_select on public.chart_of_accounts;
-create policy chart_accounts_select on public.chart_of_accounts
-for select to authenticated
-using (public.is_workspace_member(workspace_id));
-
-drop policy if exists chart_accounts_write on public.chart_of_accounts;
-create policy chart_accounts_write on public.chart_of_accounts
-for all to authenticated
-using (public.has_workspace_role(workspace_id, array['owner','admin','accountant']))
-with check (public.has_workspace_role(workspace_id, array['owner','admin','accountant']));
-
--- Vouchers
-drop policy if exists vouchers_select on public.vouchers;
-create policy vouchers_select on public.vouchers
-for select to authenticated
-using (public.is_workspace_member(workspace_id));
-
-drop policy if exists vouchers_write on public.vouchers;
-drop policy if exists vouchers_insert on public.vouchers;
-drop policy if exists vouchers_update on public.vouchers;
-drop policy if exists vouchers_delete on public.vouchers;
-create policy vouchers_insert on public.vouchers
-for insert to authenticated
-with check (
-  public.has_workspace_role(workspace_id, array['owner','admin','bookkeeper','accountant'])
-  and created_by = auth.uid()
-);
-create policy vouchers_update on public.vouchers
-for update to authenticated
-using (public.has_workspace_role(workspace_id, array['owner','admin','bookkeeper','accountant']))
-with check (public.has_workspace_role(workspace_id, array['owner','admin','bookkeeper','accountant']));
-create policy vouchers_delete on public.vouchers
-for delete to authenticated
-using (public.has_workspace_role(workspace_id, array['owner','admin','bookkeeper','accountant']));
-
--- Voucher lines inherit access from their parent voucher and its workspace.
-drop policy if exists voucher_lines_select on public.voucher_lines;
-create policy voucher_lines_select on public.voucher_lines
-for select to authenticated
-using (exists (
-  select 1
-  from public.vouchers v
-  join public.chart_of_accounts a on a.id = account_id and a.workspace_id = v.workspace_id
-  where v.id = voucher_id
-    and public.is_workspace_member(v.workspace_id)
-));
-
-drop policy if exists voucher_lines_write on public.voucher_lines;
-create policy voucher_lines_insert on public.voucher_lines
-for insert to authenticated
-with check (exists (
-  select 1
-  from public.vouchers v
-  join public.chart_of_accounts a on a.id = account_id and a.workspace_id = v.workspace_id
-  where v.id = voucher_id
-    and public.has_workspace_role(v.workspace_id, array['owner','admin','bookkeeper','accountant'])
-));
-create policy voucher_lines_update on public.voucher_lines
-for update to authenticated
-using (exists (
-  select 1
-  from public.vouchers v
-  join public.chart_of_accounts a on a.id = account_id and a.workspace_id = v.workspace_id
-  where v.id = voucher_id
-    and public.has_workspace_role(v.workspace_id, array['owner','admin','bookkeeper','accountant'])
-))
-with check (exists (
-  select 1
-  from public.vouchers v
-  join public.chart_of_accounts a on a.id = account_id and a.workspace_id = v.workspace_id
-  where v.id = voucher_id
-    and public.has_workspace_role(v.workspace_id, array['owner','admin','bookkeeper','accountant'])
-));
-create policy voucher_lines_delete on public.voucher_lines
-for delete to authenticated
-using (exists (
-  select 1
-  from public.vouchers v
-  join public.chart_of_accounts a on a.id = account_id and a.workspace_id = v.workspace_id
-  where v.id = voucher_id
-    and public.has_workspace_role(v.workspace_id, array['owner','admin','bookkeeper','accountant'])
-));
-
--- Audit entries are append-only from client roles.
-drop policy if exists audit_logs_select on public.audit_logs;
-create policy audit_logs_select on public.audit_logs
-for select to authenticated
-using (public.has_workspace_role(workspace_id, array['owner','admin','accountant']));
-
-drop policy if exists audit_logs_insert on public.audit_logs;
-create policy audit_logs_insert on public.audit_logs
-for insert to authenticated
-with check (
-  actor_user_id = auth.uid()
-  and public.has_workspace_role(workspace_id, array['owner','admin','bookkeeper','accountant'])
-);
-
--- There are intentionally no UPDATE or DELETE policies for audit_logs.

@@ -1,7 +1,8 @@
 import helmet from 'helmet';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 
 export const securityHeaders = helmet({
+  xFrameOptions: false,
   crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' },
   crossOriginEmbedderPolicy: false,
   referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
@@ -18,7 +19,7 @@ export const securityHeaders = helmet({
       connectSrc: ["'self'", 'https://*.supabase.co', 'wss://*.supabase.co', 'https://script.google.com', 'https://script.googleusercontent.com'],
       mediaSrc: ["'self'", 'blob:'],
       frameSrc: ["'self'"],
-      frameAncestors: ["'self'"],
+      frameAncestors: ["'self'", 'https://aistudio.google.com', 'https://*.aistudio.google.com', 'https://*.googleusercontent.com', 'https://*.google.com'],
       objectSrc: ["'none'"],
       baseUri: ["'self'"],
       formAction: ["'self'"]

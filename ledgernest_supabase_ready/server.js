@@ -1,15 +1,18 @@
 import express from 'express';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { securityHeaders, apiLimiter } from './src/server/middleware/security.js';
 import sheetsRouter from './src/server/routes/sheets.js';
 
+const require = createRequire(import.meta.url);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const PORT = Number(process.env.PORT || 3000);
+const PORT = Number(process.env.DEFAULT_APP_PORT || 3000);
 const NODE_ENV = process.env.NODE_ENV || 'development';
 const publicDir = path.join(__dirname, 'public');
 const workspaceDir = path.join(__dirname, 'workspace');
+const supabaseUmdPath = path.join(path.dirname(require.resolve('@supabase/supabase-js/package.json')), 'dist', 'umd', 'supabase.js');
 
 const app = express();
 app.disable('x-powered-by');
@@ -31,7 +34,31 @@ app.get('/api/health', (_req, res) => {
 
 app.use('/api/sheets', sheetsRouter);
 
-app.get('/workspace', (_req, res) => res.redirect(308, '/workspace/'));
+app.get('/src/supabaseClient.js', (_req, res) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.sendFile(path.join(__dirname, 'src', 'supabaseClient.js'));
+});
+
+app.get('/src/supabaseData.js', (_req, res) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.sendFile(path.join(__dirname, 'src', 'supabaseData.js'));
+});
+
+app.get('/vendor/supabase.js', (_req, res) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.sendFile(supabaseUmdPath);
+});
+
+app.get('/vendor/supabase-esm.js', (_req, res) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.type('application/javascript; charset=utf-8');
+  res.send('const { createClient } = globalThis.supabase || {};\nexport { createClient };\nexport default globalThis.supabase;\n');
+});
+
+app.get('/workspace', (req, res, next) => {
+  if (!req.originalUrl.startsWith('/workspace/')) return res.redirect(308, '/workspace/');
+  return next();
+});
 app.use('/workspace/', express.static(workspaceDir, {
   dotfiles: 'ignore',
   index: 'index.html',
@@ -43,6 +70,7 @@ app.use('/workspace/', express.static(workspaceDir, {
 
 app.use(express.static(publicDir, {
   dotfiles: 'ignore',
+  extensions: ['html'],
   index: 'index.html',
   setHeaders(res, filePath) {
     if (filePath.endsWith('auth.html')) res.setHeader('Cache-Control', 'no-store');

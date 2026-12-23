@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#000000">
+  <script>document.documentElement.classList.add('js')</script>
+  <meta name="description" content="Contact ABLE Heat Engineering or sign in to access your business accounting workspace.">
+  <title>Contact | ABLE Heat Engineering</title>
+  <link rel="stylesheet" href="/assets/css/theme.css">
+  <link rel="stylesheet" href="/assets/css/site.css">
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="/" aria-label="ABLE Heat Engineering home">
+      <span class="brand-symbol" aria-hidden="true"></span>
+      <span class="brand-name">ABLE <b>HEAT</b> ENGINEERING</span>
+    </a>
+    <button class="nav-toggle" id="navToggle" type="button" aria-expanded="false" aria-controls="siteNav" aria-label="Toggle navigation">
+      <span></span><span></span><span></span>
+    </button>
+    <nav class="site-nav" id="siteNav" aria-label="Main navigation">
+      <a href="/" class="nav-link">Home</a>
+      <a href="/about.html" class="nav-link">About Us</a>
+      <a href="/features.html" class="nav-link">Features</a>
+      <a href="/contact.html" class="nav-link active" aria-current="page">Contact</a>
+      <div class="nav-actions-mobile">
+        <a class="btn btn-quiet" href="/auth.html#signin">Sign in</a>
+        <a class="btn btn-primary" href="/auth.html#create-account">Create account</a>
+      </div>
+    </nav>
+    <div class="header-actions">
+      <a class="btn btn-quiet" href="/auth.html#signin">Sign in</a>
+      <a class="btn" href="/auth.html#create-account">Create account</a>
+    </div>
+  </header>
+
+  <main>
+    <section class="page-hero">
+      <div class="page-hero-glow" aria-hidden="true"></div>
+      <div class="page-hero-wrap">
+        <p class="page-eyebrow">Contact</p>
+        <h1>Ready to get <span class="script">started?</span></h1>
+        <p class="page-lead">Sign in to your accounting workspace, register a new business account or send an onboarding inquiry below.</p>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section-wrap">
+        <div class="contact-grid">
+          <div class="contact-info-card">
+            <div>
+              <h2>Workspace access</h2>
+              <p style="color:var(--muted);margin:0">Choose how you would like to enter or configure the ABLE Heat Engineering workspace.</p>
+              <div class="contact-info-list">
+                <div class="contact-info-item">
+                  <strong>Accounting Currency &amp; Period</strong>
+                  <span>Indian Rupee (INR) · Financial Year April–March</span>
+                </div>
+                <div class="contact-info-item">
+                  <strong>Supported Team Roles</strong>
+                  <span>Owner · Business Admin · Bookkeeper · Accountant / CA · Viewer</span>
+                </div>
+                <div class="contact-info-item">
+                  <strong>Direct Access</strong>
+                  <span>Existing members can sign in or check workspace access status at any time.</span>
+                </div>
+              </div>
+            </div>
+            <div class="contact-actions" style="justify-content:flex-start">
+              <a class="btn btn-primary btn-large" href="/auth.html#create-account">Create account</a>
+              <a class="btn btn-large" href="/auth.html#signin">Sign in</a>
+              <a class="btn btn-quiet btn-large" href="/workspace/">Workspace</a>
+            </div>
+          </div>
+
+          <div class="contact-form-card">
+            <h3>Send an inquiry</h3>
+            <p>Have a question about team roles, GST/TDS setup or data migration? Fill in the form below.</p>
+            <form class="contact-form" id="contactForm" novalidate>
+              <div class="contact-form-row">
+                <div class="contact-field">
+                  <label for="contactName">Full name</label>
+                  <input id="contactName" name="name" type="text" placeholder="Your name" required>
+                </div>
+                <div class="contact-field">
+                  <label for="contactEmail">Work email</label>
+                  <input id="contactEmail" name="email" type="email" placeholder="name@company.com" required>
+                </div>
+              </div>
+              <div class="contact-form-row">
+                <div class="contact-field">
+                  <label for="contactBusiness">Business name</label>
+                  <input id="contactBusiness" name="business" type="text" placeholder="Company or firm name" required>
+                </div>
+                <div class="contact-field">
+                  <label for="contactTopic">Topic</label>
+                  <select id="contactTopic" name="topic">
+                    <option value="Workspace onboarding">Workspace onboarding</option>
+                    <option value="Role & access setup">Role &amp; access setup</option>
+                    <option value="GST, TDS & reporting">GST, TDS &amp; reporting</option>
+                    <option value="Tally XML or CSV import">Tally XML or CSV import</option>
+                  </select>
+                </div>
+              </div>
+              <div class="contact-field">
+                <label for="contactMessage">Message</label>
+                <textarea id="contactMessage" name="message" placeholder="Tell us about your accounting workflow or question..." required></textarea>
+              </div>
+              <div>
+                <button class="btn btn-primary btn-large" type="submit">Submit inquiry</button>
+              </div>
+              <p class="contact-status" id="contactStatus" aria-live="polite"></p>
+            </form>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <a class="brand" href="/"><span class="brand-symbol" aria-hidden="true"></span><span class="brand-name">ABLE <b>HEAT</b> ENGINEERING</span></a>
+    <nav class="site-footer-links" aria-label="Footer navigation">
+      <a href="/">Home</a>
+      <a href="/about.html">About Us</a>
+      <a href="/features.html">Features</a>
+      <a href="/contact.html">Contact</a>
+    </nav>
+    <a href="/auth.html#signin">Account access</a>
+  </footer>
+  <script src="/assets/js/site.js" defer></script>
+  <script src="/assets/js/motion.js" defer></script>
+</body>
+</html>

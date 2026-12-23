@@ -8,6 +8,8 @@
     ['.section-head h2', 'rv-wipe'],
     ['.section-intro', 'rv'],
     ['.about-grid .card', 'rv'],
+    ['.role-grid .card', 'rv'],
+    ['.home-pages-grid .card', 'rv'],
     ['.feature-grid .feature-card', 'rv'],
     ['.band span, .band i', 'rv'],
     ['.contact-panel', 'rv'],

@@ -48,18 +48,11 @@ export async function requireSupabaseAuth(req, res, next) {
         error: 'Supabase did not return a valid user identity.'
       });
     }
-    if (!user.email_confirmed_at) {
-      return res.status(403).json({
-        ok: false,
-        code: 'EMAIL_NOT_CONFIRMED',
-        error: 'Verify your email address before continuing.'
-      });
-    }
 
     req.authUser = {
       id: user.id,
       email: typeof user.email === 'string' ? user.email : '',
-      emailConfirmedAt: user.email_confirmed_at
+      emailConfirmedAt: user.email_confirmed_at || null
     };
     return next();
   } catch (error) {

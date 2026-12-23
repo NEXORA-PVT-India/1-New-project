@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#000000">
+  <script>document.documentElement.classList.add('js')</script>
+  <meta name="description" content="Features of ABLE Heat Engineering: Chart of Accounts, Vouchers, GST, TDS, Bank Reconciliation, Reports and Import/Export.">
+  <title>Features | ABLE Heat Engineering</title>
+  <link rel="stylesheet" href="/assets/css/theme.css">
+  <link rel="stylesheet" href="/assets/css/site.css">
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="/" aria-label="ABLE Heat Engineering home">
+      <span class="brand-symbol" aria-hidden="true"></span>
+      <span class="brand-name">ABLE <b>HEAT</b> ENGINEERING</span>
+    </a>
+    <button class="nav-toggle" id="navToggle" type="button" aria-expanded="false" aria-controls="siteNav" aria-label="Toggle navigation">
+      <span></span><span></span><span></span>
+    </button>
+    <nav class="site-nav" id="siteNav" aria-label="Main navigation">
+      <a href="/" class="nav-link">Home</a>
+      <a href="/about.html" class="nav-link">About Us</a>
+      <a href="/features.html" class="nav-link active" aria-current="page">Features</a>
+      <a href="/contact.html" class="nav-link">Contact</a>
+      <div class="nav-actions-mobile">
+        <a class="btn btn-quiet" href="/auth.html#signin">Sign in</a>
+        <a class="btn btn-primary" href="/auth.html#create-account">Create account</a>
+      </div>
+    </nav>
+    <div class="header-actions">
+      <a class="btn btn-quiet" href="/auth.html#signin">Sign in</a>
+      <a class="btn" href="/auth.html#create-account">Create account</a>
+    </div>
+  </header>
+
+  <main>
+    <section class="page-hero">
+      <div class="page-hero-glow" aria-hidden="true"></div>
+      <div class="page-hero-wrap">
+        <p class="page-eyebrow">Features</p>
+        <h1>Built around your <span class="script">daily</span> workflow.</h1>
+        <p class="page-lead">The main tools stay connected, from transaction entry to statutory review, reconciliation and reporting.</p>
+        <div class="page-hero-actions">
+          <a class="btn btn-primary btn-large" href="/auth.html#create-account">Create account</a>
+          <a class="btn btn-large" href="/workspace/">Open workspace</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="section features-section">
+      <div class="section-wrap">
+        <div class="section-head">
+          <h2>Connected accounting<br>modules.</h2>
+          <p class="section-intro">Filter by workflow area to inspect each module available inside the accounting workspace.</p>
+        </div>
+
+        <div class="filter-bar" role="group" aria-label="Filter features by category">
+          <button type="button" class="filter-btn active" data-filter="all" aria-pressed="true">All Modules</button>
+          <button type="button" class="filter-btn" data-filter="books" aria-pressed="false">Books &amp; Ledgers</button>
+          <button type="button" class="filter-btn" data-filter="tax" aria-pressed="false">Tax &amp; Reconciliation</button>
+          <button type="button" class="filter-btn" data-filter="reports" aria-pressed="false">Reports &amp; Data</button>
+        </div>
+
+        <div class="feature-grid">
+          <article class="feature-card feature-card-detail" data-category="books">
+            <div>
+              <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3.5" width="16" height="17" rx="2.5"/><path d="M8 8h8M8 12h8M8 16h5"/></svg></span>
+              <h3>Chart of Accounts</h3>
+              <p>Organise Asset, Liability, Equity, Income and Expense accounts with industry templates and custom account codes.</p>
+            </div>
+            <p class="feature-card-meta">Assets · Liabilities · Equity · Income · Expense</p>
+          </article>
+
+          <article class="feature-card feature-card-detail" data-category="books">
+            <div>
+              <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h14M14 4l4 4-4 4M20 16H6M10 12l-4 4 4 4"/></svg></span>
+              <h3>Vouchers &amp; Ledgers</h3>
+              <p>Record Sales, Purchase, Receipt, Payment, Contra, Journal, Credit and Debit Notes with drafts, reversals and Day Book.</p>
+            </div>
+            <p class="feature-card-meta">Double-entry validation · Drafts · Reversals</p>
+          </article>
+
+          <article class="feature-card feature-card-detail" data-category="tax">
+            <div>
+              <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><circle cx="7.5" cy="7.5" r="2.2"/><circle cx="16.5" cy="16.5" r="2.2"/></svg></span>
+              <h3>GST &amp; TDS</h3>
+              <p>Calculate intra-state CGST/SGST and inter-state IGST automatically, track TDS thresholds and reconcile GSTR-2B JSON files.</p>
+            </div>
+            <p class="feature-card-meta">CGST / SGST / IGST · TDS · GSTR-2B match</p>
+          </article>
+
+          <article class="feature-card feature-card-detail" data-category="tax">
+            <div>
+              <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 9 12 4l8.5 5M5.5 10v7M10 10v7M14 10v7M18.5 10v7M3.5 20h17"/></svg></span>
+              <h3>Bank Reconciliation</h3>
+              <p>Import CSV or OFX/QFX statements, auto-match against posted ledger entries and post recurring items using saved rules.</p>
+            </div>
+            <p class="feature-card-meta">CSV &amp; OFX import · Auto-match · Saved rules</p>
+          </article>
+
+          <article class="feature-card feature-card-detail" data-category="reports">
+            <div>
+              <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V4M16 20v-7M21 20H3"/></svg></span>
+              <h3>Financial Reports</h3>
+              <p>Generate Trial Balance, Profit &amp; Loss, Balance Sheet, Cash Flow, Schedule III views and customer/vendor ageing schedules.</p>
+            </div>
+            <p class="feature-card-meta">Trial Balance · P&amp;L · Balance Sheet · Ageing</p>
+          </article>
+
+          <article class="feature-card feature-card-detail" data-category="reports">
+            <div>
+              <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4M8 8l4-4 4 4M4 15v4a1.5 1.5 0 0 0 1.5 1.5h13A1.5 1.5 0 0 0 20 19v-4"/></svg></span>
+              <h3>Import &amp; Export</h3>
+              <p>Import Tally XML or CSV batches with duplicate protection, and export formatted Excel spreadsheets and PDF statements.</p>
+            </div>
+            <p class="feature-card-meta">Tally XML · Excel (.xlsx) · CSV · PDF</p>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <a class="brand" href="/"><span class="brand-symbol" aria-hidden="true"></span><span class="brand-name">ABLE <b>HEAT</b> ENGINEERING</span></a>
+    <nav class="site-footer-links" aria-label="Footer navigation">
+      <a href="/">Home</a>
+      <a href="/about.html">About Us</a>
+      <a href="/features.html">Features</a>
+      <a href="/contact.html">Contact</a>
+    </nav>
+    <a href="/auth.html#signin">Account access</a>
+  </footer>
+  <script src="/assets/js/site.js" defer></script>
+  <script src="/assets/js/motion.js" defer></script>
+</body>
+</html>
