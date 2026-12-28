@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#000000">
+  <title>Account Access | ABLE Heat Engineering</title>
+  <link rel="stylesheet" href="/assets/css/theme.css">
+  <link rel="stylesheet" href="/assets/css/auth.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/"><span class="brand-symbol" aria-hidden="true"></span><span class="brand-name">ABLE <b>HEAT</b> ENGINEERING</span></a>
+    <nav class="top-links" aria-label="Main navigation">
+      <a href="/">Home</a><a href="/about.html">About Us</a><a href="/features.html">Features</a><a href="/contact.html">Contact</a>
+    </nav>
+    <div class="top-actions"><a href="#signin">Sign in</a><a href="#create-account">Create account</a></div>
+  </header>
+  <main class="auth-shell">
+    <aside class="visual-panel" aria-label="ABLE Heat Engineering">
+      <div class="visual-stage" aria-hidden="true"><div class="visual-glow"></div><div class="visual-word">ABLE</div><div class="visual-fade"></div></div>
+      <div class="visual-copy">
+        <p class="visual-kicker">Your accounting workspace</p>
+        <h1><span class="h1-main">Manage with</span><span class="h1-script">confidence.</span></h1>
+        <p class="visual-description">A structured space for your business books, compliance workflows and reports.</p>
+      </div>
+      <div class="panel-foot"><span>Able Heat Engineering</span><span>Account access</span></div>
+    </aside>
+    <section class="form-panel">
+      <div class="form-inner">
+        <div class="tabs" role="tablist" aria-label="Account options">
+          <button class="tab active" id="signinTab" type="button" role="tab" aria-selected="true" aria-controls="signinPanel">Sign in</button>
+          <button class="tab" id="signupTab" type="button" role="tab" aria-selected="false" aria-controls="signupPanel">Create account</button>
+        </div>
+        <section id="signinPanel" class="form-view" role="tabpanel" aria-labelledby="signinTab">
+          <p class="eyebrow">Welcome back</p>
+          <h2>Sign in<span>.</span></h2>
+          <p class="intro">Enter your account details to continue.</p>
+          <form id="signinForm">
+            <div class="field"><label for="signinEmail">Email address</label><input id="signinEmail" name="email" type="email" placeholder="name@company.com" autocomplete="email" required></div>
+            <div class="field"><label for="signinPassword">Password</label><div class="password-wrap"><input id="signinPassword" name="password" type="password" placeholder="Enter password" autocomplete="current-password" required><button class="show-password" type="button" data-target="signinPassword">Show</button></div></div>
+            <div class="form-meta"><a href="#" id="forgotLink">Forgot password?</a></div>
+            <button class="submit" type="submit">Sign in</button>
+            <p class="form-note" id="signinNote" aria-live="polite"></p>
+            <div class="verify-inline" id="signinResendWrap" hidden>
+              <button class="btn-secondary" id="signinResendBtn" type="button">Resend verification email</button>
+              <span class="resend-timer" id="signinResendTimer"></span>
+            </div>
+          </form>
+          <p class="switch-copy">New to the workspace? <a href="#create-account" data-switch="signup">Create account</a></p>
+        </section>
+        <section id="signupPanel" class="form-view" role="tabpanel" aria-labelledby="signupTab" hidden>
+          <p class="eyebrow">Get started</p>
+          <h2>Create account<span>.</span></h2>
+          <p class="intro">Set up your business access.</p>
+          <form id="signupForm">
+            <div class="name-row">
+              <div class="field"><label for="firstName">First name</label><input id="firstName" name="firstName" type="text" placeholder="First name" autocomplete="given-name" required></div>
+              <div class="field"><label for="lastName">Last name</label><input id="lastName" name="lastName" type="text" placeholder="Last name" autocomplete="family-name" required></div>
+            </div>
+            <div class="field"><label for="signupEmail">Email address</label><input id="signupEmail" name="email" type="email" placeholder="name@company.com" autocomplete="email" required></div>
+            <div class="field"><label for="businessName">Business name</label><input id="businessName" name="businessName" type="text" placeholder="Business name" autocomplete="organization" required></div>
+            <div class="field"><label for="signupPassword">Password</label><div class="password-wrap"><input id="signupPassword" name="password" type="password" placeholder="Create password" autocomplete="new-password" minlength="8" required><button class="show-password" type="button" data-target="signupPassword">Show</button></div><small>Use at least 8 characters.</small></div>
+            <label class="terms"><input type="checkbox" id="terms" required><span>I agree to the terms and privacy policy.</span></label>
+            <button class="submit" type="submit">Create account</button>
+            <p class="form-note" id="signupNote" aria-live="polite"></p>
+          </form>
+          <p class="switch-copy">Already registered? <a href="#signin" data-switch="signin">Sign in</a></p>
+        </section>
+        <section id="verifyPanel" class="form-view verify-view" aria-live="polite" hidden>
+          <div class="verify-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="4" width="20" height="16" rx="3"/>
+              <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>
+              <path class="verify-check" d="m16 19 2 2 4-4"/>
+            </svg>
+          </div>
+          <p class="eyebrow">Email verification</p>
+          <h2>Verify your email<span>.</span></h2>
+          <p class="intro">We sent a verification link to your inbox. Open the link in that email to activate your account before signing in.</p>
+          <div class="verify-email-box">
+            <span class="verify-email-label">Sent to</span>
+            <strong id="verifyEmailDisplay">—</strong>
+          </div>
+          <p class="form-note" id="verifyNote" aria-live="polite"></p>
+          <div class="verify-actions">
+            <button class="submit" id="checkVerifyBtn" type="button">I have verified my email</button>
+            <button class="btn-secondary" id="resendVerifyBtn" type="button">Resend verification email</button>
+            <button class="btn-link" id="backToLoginBtn" type="button">Back to Login</button>
+          </div>
+          <p class="verify-hint">Did not receive the email? Check your spam or junk folder, or resend after the countdown ends.</p>
+        </section>
+      </div>
+      <footer class="form-footer">
+        <p class="footer-company">Able Heat Engineering</p>
+        <p class="footer-address">No.2-C/160, Old No. 1/33, Mouleeswaran Nagar, Mangadu Road, Moulivakkam, Chennai - 600 116.</p>
+        <p class="footer-contact">
+          <a href="mailto:info@ableheatengineering.com">info@ableheatengineering.com</a>
+          <span aria-hidden="true">·</span>
+          <a href="mailto:sales@ableheatengineering.com">sales@ableheatengineering.com</a>
+          <span aria-hidden="true">·</span>
+          <a href="tel:+919344667741">+91 93446 67741</a>
+        </p>
+        <p class="footer-copy">© 2026 Able Heat Engineering. All rights reserved.</p>
+      </footer>
+    </section>
+  </main>
+  <script type="importmap">
+    {
+      "imports": {
+        "@supabase/supabase-js": "/vendor/supabase-esm.js"
+      }
+    }
+  </script>
+  <script src="/vendor/supabase.js"></script>
+  <script type="module" src="/assets/js/auth.js"></script>
+</body>
+</html>
