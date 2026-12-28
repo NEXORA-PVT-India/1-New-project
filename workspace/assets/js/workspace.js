@@ -431,17 +431,50 @@ async post(e){
   if(d.set.lock&&e.date<=d.set.lock)throw Error('This date falls in a locked period (up to '+d.set.lock+')');
   if(!e.lines||e.lines.length<2)throw Error('A journal entry needs at least two lines');
   let dr=0,cr=0;
-  e.lines.forEach(l=>{if(!Number.isInteger(l.dr)||!Number.isInteger(l.cr)||l.dr<0||l.cr<0||(l.dr&&l.cr))throw Error('Each line must carry a whole-paise debit or credit');const a=acct(l.c);if(!a||!a.on)throw Error('Unknown or inactive account '+l.c);dr+=l.dr;cr+=l.cr});
+  e.lines.forEach(l=>{l.c=String(l.c??'').trim();if(!Number.isInteger(l.dr)||!Number.isInteger(l.cr)||l.dr<0||l.cr<0||(l.dr&&l.cr))throw Error('Each line must carry a whole-paise debit or credit');const a=acct(l.c);if(!a||!a.on)throw Error('Unknown or inactive account '+l.c);dr+=l.dr;cr+=l.cr});
   if(dr!==cr||!dr)throw Error('Entry is unbalanced: debits '+dr/100+' and credits '+cr/100+' must match');
   const actor=db.users[S().uid]?db.users[S().uid].name:'User';
-  const draftEntry={id:uid(),no:'JE-'+String(d.entries.length+1).padStart(4,'0'),status:'POSTED',by:actor,at:Date.now(),total:dr,...e};
+  const maxNo=(d.entries||[]).reduce((mx,x)=>{const m=/^JE-(\d+)$/i.exec(String(x&&x.no||'').trim());return m?Math.max(mx,parseInt(m[1],10)):mx},0);
+  const nextNo='JE-'+String(maxNo+1).padStart(4,'0');
+  const draftEntry={id:uid(),no:nextNo,status:'POSTED',by:actor,at:Date.now(),total:dr,...e};
   const created=await SD().createVoucher(ownerUid(),draftEntry,actor);
   d.entries.push(created);
   audit('POST','entry',created.id,null,{no:created.no,type:created.type,total:dr});
   save();queueSheetSync();
   return created;
 },
-pickAcct(codes,ty,label){const d=D();for(const c of[].concat(codes)){const a=d.acc.find(x=>x.code==c&&x.on);if(a)return a.code}const byType=d.acc.find(x=>x.on&&x.type===ty);if(byType)return byType.code;throw Error('Add an active '+TY[ty]+' account'+(label?' ('+label+')':'')+' in Chart of accounts first')},
+pickAcct(codes,ty,label){
+  const d=D();
+  const active=(d.acc||[]).filter(x=>x.on);
+  for(const c of[].concat(codes)){
+    const a=active.find(x=>String(x.code||'').trim()===String(c).trim()&&(!ty||normAcctType(x.type)===ty));
+    if(a)return a.code;
+  }
+  const sameType=active.filter(x=>normAcctType(x.type)===ty);
+  const lbl=String(label||'').toLowerCase();
+  const codeSet=new Set([].concat(codes).map(String));
+  const matchRules=[
+    [codeSet.has('4000')||lbl.includes('sales'),/\bsales\b|revenue|turnover/i],
+    [codeSet.has('5000')||lbl.includes('purchase'),/\bpurchase|cost\s+of\s+(goods|materials)/i],
+    [codeSet.has('1100')||lbl.includes('receivable'),/receivable|debtor/i],
+    [codeSet.has('2000')||lbl.includes('payable')&&!lbl.includes('tds')&&!lbl.includes('gst'),/trade\s*payable|creditor|accounts?\s*payable/i],
+    [codeSet.has('2120')||lbl.includes('tds'),/\btds\b/i],
+    [codeSet.has('2100')||codeSet.has('2101')||codeSet.has('2102')||codeSet.has('2110')||lbl.includes('gst'),/output\s*(cgst|sgst|igst|gst)|\bgst\s*payable\b/i],
+    [codeSet.has('1010')||codeSet.has('1000')||lbl.includes('bank')||lbl.includes('cash'),/\b(bank|cash|upi|petty|checking|current\s*account)\b/i]
+  ];
+  for(const [when,rx] of matchRules){
+    if(!when)continue;
+    const found=sameType.find(x=>rx.test(String(x.name||''))&&!((codeSet.has('1010')||codeSet.has('1000')||lbl.includes('bank')||lbl.includes('cash'))&&isReceivableAcct(x)));
+    if(found)return found.code;
+  }
+  const strictRoles=['sales','purchase','receivable','payable','tds','gst','cash','bank'];
+  const isStrict=strictRoles.some(k=>lbl.includes(k));
+  if(isStrict){
+    throw Error('Add an active '+TY[ty]+' account for '+(label||'this posting')+' in Chart of accounts first (to avoid posting to an unrelated account).');
+  }
+  if(sameType.length)return sameType[0].code;
+  throw Error('Add an active '+TY[ty]+' account'+(label?' ('+label+')':'')+' in Chart of accounts first');
+},
 async ensureInputGstAcct(code){
   const map={'1200':'Input CGST','1201':'Input SGST','1202':'Input IGST'};
   const targetName=map[code]||'Input GST';
@@ -457,6 +490,69 @@ async ensureInputGstAcct(code){
   await B.addAcct({code:String(code),name:targetName,type:'A'});
   return String(code);
 },
+async ensureCashBankAcct(){
+  const d=D();
+  const list=getCashBankAccts(d.acc||[]);
+  const strict=list.filter(a=>isCashBankAcct(a));
+  if(strict.length)return String(strict[0].code);
+  for(const code of ['1010','1000']){
+    const existing=(d.acc||[]).find(a=>String(a.code||'').trim()===code&&String(a.type||'').trim().toUpperCase()==='A');
+    if(existing){
+      if(!existing.on)await B.toggleAcct(existing.code);
+      return String(existing.code);
+    }
+  }
+  if(list.length)return String(list[0].code);
+  const used=new Set((d.acc||[]).map(a=>String(a.code||'').trim()));
+  const code=!used.has('1010')?'1010':(!used.has('1000')?'1000':'1020');
+  await B.addAcct({code,name:code==='1000'?'Cash in Hand':'Bank Account',type:'A'});
+  return code;
+},
+async ensureCoreAcct(codes,ty,defaultName,matchRx,excludeRx){
+  const d=D();
+  const list=d.acc||[];
+  const codeList=[].concat(codes).map(c=>String(c||'').trim()).filter(Boolean);
+  const typeU=String(ty||'').trim().toUpperCase();
+  const active=list.filter(a=>a&&a.on);
+  for(const c of codeList){
+    const hit=active.find(a=>String(a.code||'').trim()===c&&String(a.type||'').trim().toUpperCase()===typeU);
+    if(hit)return String(hit.code);
+  }
+  if(matchRx){
+    const byName=active.find(a=>String(a.type||'').trim().toUpperCase()===typeU&&matchRx.test(String(a.name||''))&&!(excludeRx&&excludeRx.test(String(a.name||''))));
+    if(byName)return String(byName.code);
+  }
+  for(const c of codeList){
+    const inactive=list.find(a=>a&&!a.on&&String(a.code||'').trim()===c&&String(a.type||'').trim().toUpperCase()===typeU);
+    if(inactive){
+      await B.toggleAcct(inactive.code);
+      return String(inactive.code);
+    }
+  }
+  if(matchRx){
+    const inactiveByName=list.find(a=>a&&!a.on&&String(a.type||'').trim().toUpperCase()===typeU&&matchRx.test(String(a.name||''))&&!(excludeRx&&excludeRx.test(String(a.name||''))));
+    if(inactiveByName){
+      await B.toggleAcct(inactiveByName.code);
+      return String(inactiveByName.code);
+    }
+  }
+  const used=new Set(list.map(a=>String(a.code||'').trim()));
+  let code=codeList[0]||(typeU==='A'?'1100':typeU==='L'?'2000':typeU==='I'?'4000':'5000');
+  if(used.has(code)){
+    let n=parseInt(code,10);
+    if(!Number.isFinite(n))n=typeU==='A'?1900:typeU==='L'?2900:typeU==='I'?4900:5900;
+    while(used.has(String(n)))n++;
+    code=String(n);
+  }
+  await B.addAcct({code,name:defaultName,type:typeU});
+  return code;
+},
+async ensureTradePayablesAcct(){
+  return await B.ensureCoreAcct('2000','L','Trade Payables',/trade\s*payable|creditor|accounts?\s*payable/i,/\b(gst|cgst|sgst|igst|tds|professional\s*tax)\b/i);
+},
+async ensureTradeReceivablesAcct(){
+  return await B.ensureCoreAcct('1100','A','Trade Receivables',/\b(receivable|debtor)s?\b/i,/\btds\b/i);
+},
 async ensureParty(name,gstin,kind){
   if(!name||!kind)return;
   const d=D();
@@ -465,44 +561,123 @@ async ensureParty(name,gstin,kind){
     (d.par??=[]).push(saved);
   }
 },
-async voucher(v){need('write');ensureSchema();const d=D(),t=v.type,line=(c,dr,cr)=>({c,dr,cr}),pk=(c,ty,lbl)=>B.pickAcct(c,ty,lbl);let L=[],meta={};
+async updateEntry(id,e){
+  need('write');ensureSchema();
+  const d=D();
+  const idx=(d.entries||[]).findIndex(x=>x.id===id);
+  if(idx<0)throw Error('Posted entry not found');
+  const orig=d.entries[idx];
+  if(orig.revBy||orig.revOf)throw Error('Reversed entries and reversals cannot be edited');
+  if(!e.date||isNaN(Date.parse(e.date)))throw Error('Enter a valid date');
+  if(d.set.lock&&orig.date<=d.set.lock)throw Error('Original entry falls in a locked period (up to '+d.set.lock+')');
+  if(d.set.lock&&e.date<=d.set.lock)throw Error('New date falls in a locked period (up to '+d.set.lock+')');
+  if(!e.lines||e.lines.length<2)throw Error('A journal entry needs at least two lines');
+  let dr=0,cr=0;
+  e.lines.forEach(l=>{l.c=String(l.c??'').trim();if(!Number.isInteger(l.dr)||!Number.isInteger(l.cr)||l.dr<0||l.cr<0||(l.dr&&l.cr))throw Error('Each line must carry a whole-paise debit or credit');const a=acct(l.c);if(!a||!a.on)throw Error('Unknown or inactive account '+l.c);dr+=l.dr;cr+=l.cr});
+  if(dr!==cr||!dr)throw Error('Entry is unbalanced: debits '+dr/100+' and credits '+cr/100+' must match');
+  const patch={
+    entry_date:e.date,
+    entry_type:e.type,
+    party:e.party||'',
+    gstin:e.gstin||'',
+    pos:e.pos||'',
+    narration:e.narr||'',
+    lines:e.lines||[],
+    meta:e.meta||{},
+    party_kind:e.k||null,
+    party_amount:Number(e.ka||0),
+    due_date:e.due||'',
+    invoice_no:e.inv||'',
+    auto_reverse_date:e.autoRev||'',
+    attachment_ref:e.att||'',
+    total_paise:dr
+  };
+  const updated=await SD().updateVoucher(ownerUid(),orig.id,patch);
+  const before={no:orig.no,date:orig.date,type:orig.type,party:orig.party||'',inv:orig.inv||'',total:orig.total,narr:orig.narr||''};
+  d.entries[idx]=updated;
+  audit('EDIT','entry',updated.id,before,{no:updated.no,date:updated.date,type:updated.type,party:updated.party||'',inv:updated.inv||'',total:dr,narr:updated.narr||''});
+  save();queueSheetSync();
+  return updated;
+},
+async voucher(v){need('write');ensureSchema();const d=D(),t=v.type,editId=v.editId||'',line=(c,dr,cr)=>({c,dr,cr}),pk=(c,ty,lbl)=>B.pickAcct(c,ty,lbl);let L=[],meta={};
 if(!v.date)throw Error('Select a valid date');
-if(v.inv&&d.entries.some(e=>!e.revBy&&!e.revOf&&e.type===t&&e.party===(v.party||'')&&e.inv===v.inv))throw Error('Duplicate invoice/reference number "'+v.inv+'" for this party');
+if(v.inv&&d.entries.some(e=>e.id!==editId&&!e.revBy&&!e.revOf&&e.type===t&&e.party===(v.party||'')&&e.inv===v.inv))throw Error('Duplicate invoice/reference number "'+v.inv+'" for this party');
 const tdsMap=d.set.tdsCfg||{};
 let partyAccts=[];
 if(['SALES','PURCHASE','CREDIT_NOTE','DEBIT_NOTE'].includes(t)){const tx=P(v.amt),rate=Number.isFinite(Number(v.rate))?Number(v.rate):0,tax=Math.round(tx*rate/100),tot=tx+tax;if(!v.pos)throw Error('Select a place of supply');if(v.gstin&&!GSTIN.test(v.gstin))throw Error('Party GSTIN format is invalid');if(v.gstin&&v.gstin.slice(0,2)!==v.pos)throw Error('Party GSTIN state does not match place of supply');
 const intra=v.pos===d.set.state,c=intra?Math.floor(tax/2):0,s=intra?tax-c:0,i=intra?0:tax;meta={tx,c,s,i,rate,hsn:v.hsn||'',irn:v.irn||'',eway:v.eway||''};const out=t=='SALES'||t=='CREDIT_NOTE';
 const tl=[];
+const outGstMap={'2100':'Output CGST','2101':'Output SGST','2102':'Output IGST'};
 for(const [codes,amt] of [[out?['2100','2110']:['1200'],c],[out?['2101','2110']:['1201'],s],[out?['2102','2110']:['1202'],i]]){
   if(!amt)continue;
-  tl.push([out?pk(codes,'L','GST Payable'):await B.ensureInputGstAcct(codes[0]),amt]);
+  if(out){
+    const gc=codes[0];
+    const gname=outGstMap[gc]||'GST Payable';
+    tl.push([await B.ensureCoreAcct(codes,'L',gname,/\boutput\s*(cgst|sgst|igst|gst)\b|\bgst\s*payable\b/i,/\binput\b/i),amt]);
+  }else{
+    tl.push([await B.ensureInputGstAcct(codes[0]),amt]);
+  }
 }
-let td=0;meta.inv=v.inv||'';if(t=='PURCHASE'&&v.tds&&tdsMap[v.tds]){const sc=tdsMap[v.tds],pr=d.entries.filter(e=>e.party==v.party&&e.meta&&e.meta.sec==v.tds&&fy(e.date)==fy(v.date)).reduce((a,e)=>a+e.meta.tx,0);if(tx>=sc[2]||pr+tx>=sc[3]){td=Math.round(tx*sc[1]/100);meta.tds=td;meta.sec=v.tds}}
-if(t=='SALES'){const recA=pk(['1100','1010','1000'],'A','Receivables / Cash');partyAccts=[recA];L=[line(recA,tot,0),line(pk('4000','I','Sales'),0,tx),...tl.map(x=>line(x[0],0,x[1]))]}
-if(t=='CREDIT_NOTE'){const recA=pk(['1100','1010','1000'],'A','Receivables');partyAccts=[recA];L=[line(pk('4000','I','Sales'),tx,0),...tl.map(x=>line(x[0],x[1],0)),line(recA,0,tot)]}
-if(t=='PURCHASE'){const payL=pk('2000','L','Trade Payables');partyAccts=[payL];L=[line(pk('5000','E','Purchases'),tx,0),...tl.map(x=>line(x[0],x[1],0)),line(payL,0,tot-td),...(td?[line(pk('2120','L','TDS Payable'),0,td)]:[])]}
-if(t=='DEBIT_NOTE'){const payL=pk('2000','L','Trade Payables');partyAccts=[payL];L=[line(payL,tot,0),line(pk('5000','E','Purchases'),0,tx),...tl.map(x=>line(x[0],0,x[1]))]}}
-else if(t=='RECEIPT'){const bankA=v.acct||pk(['1010','1000'],'A','Cash / Bank');const recA=pk(['1100'],'A','Receivables');if(recA===bankA)throw Error('Choose a Cash / Bank account different from Trade Receivables');partyAccts=[recA];const amt=P(v.amt);L=[line(bankA,amt,0),line(recA,0,amt)]}
-else if(t=='PAYMENT'){const bankA=v.acct||pk(['1010','1000'],'A','Cash / Bank');const payL=pk('2000','L','Trade Payables');if(payL===bankA)throw Error('Choose a Cash / Bank account different from Trade Payables');partyAccts=[payL];const amt=P(v.amt);L=[line(payL,amt,0),line(bankA,0,amt)]}
+let td=0;meta.inv=v.inv||'';if(t=='PURCHASE'&&v.tds&&tdsMap[v.tds]){const sc=tdsMap[v.tds],pr=d.entries.filter(e=>e.id!==editId&&e.party==v.party&&e.meta&&e.meta.sec==v.tds&&fy(e.date)==fy(v.date)).reduce((a,e)=>a+e.meta.tx,0);if(tx>=sc[2]||pr+tx>=sc[3]){td=Math.round(tx*sc[1]/100);meta.tds=td;meta.sec=v.tds}}
+if(t=='SALES'){const recA=await B.ensureTradeReceivablesAcct();const salesA=await B.ensureCoreAcct('4000','I','Sales',/\bsales\b|revenue|turnover/i);partyAccts=[recA];L=[line(recA,tot,0),line(salesA,0,tx),...tl.map(x=>line(x[0],0,x[1]))]}
+if(t=='CREDIT_NOTE'){const recA=await B.ensureTradeReceivablesAcct();const salesA=await B.ensureCoreAcct('4000','I','Sales',/\bsales\b|revenue|turnover/i);partyAccts=[recA];L=[line(salesA,tx,0),...tl.map(x=>line(x[0],x[1],0)),line(recA,0,tot)]}
+if(t=='PURCHASE'){const payL=await B.ensureTradePayablesAcct();const purA=await B.ensureCoreAcct('5000','E','Purchases',/\bpurchase|cost\s+of\s+(goods|materials)/i);partyAccts=[payL];L=[line(purA,tx,0),...tl.map(x=>line(x[0],x[1],0)),line(payL,0,tot-td),...(td?[line(await B.ensureCoreAcct('2120','L','TDS Payable',/\btds\b/i),0,td)]:[])]}
+if(t=='DEBIT_NOTE'){const payL=await B.ensureTradePayablesAcct();const purA=await B.ensureCoreAcct('5000','E','Purchases',/\bpurchase|cost\s+of\s+(goods|materials)/i);partyAccts=[payL];L=[line(payL,tot,0),line(purA,0,tx),...tl.map(x=>line(x[0],0,x[1]))]}}
+else if(t=='RECEIPT'){const recA=await B.ensureTradeReceivablesAcct();const chosenAcct=String(v.acct||'').trim();const bankA=chosenAcct||await B.ensureCashBankAcct();if(String(recA)===String(bankA))throw Error('Choose a Cash / Bank account (such as 1010 Bank Account or 1000 Cash in Hand) different from Trade Receivables');partyAccts=[recA];const amt=P(v.amt);L=[line(bankA,amt,0),line(recA,0,amt)]}
+else if(t=='PAYMENT'){const payL=await B.ensureTradePayablesAcct();const chosenAcct=String(v.acct||'').trim();const bankA=chosenAcct||await B.ensureCashBankAcct();if(String(payL)===String(bankA))throw Error('Choose a Cash / Bank account different from Trade Payables');partyAccts=[payL];const amt=P(v.amt);L=[line(payL,amt,0),line(bankA,0,amt)]}
 else{if(!v.dr||!v.cr||v.dr===v.cr)throw Error('Choose two different active accounts in Chart of accounts');L=[line(v.dr,P(v.amt),0),line(v.cr,0,P(v.amt))]}
 const k={SALES:'R+',CREDIT_NOTE:'R-',RECEIPT:'R-',PURCHASE:'P+',DEBIT_NOTE:'P-',PAYMENT:'P-'}[t];
 await B.ensureParty(v.party,v.gstin,k&&k[0]=='R'?'C':'V');
 const ka=partyAccts.length?L.filter(l=>partyAccts.includes(l.c)).reduce((a,l)=>a+l.dr+l.cr,0):0;
-return await B.post({date:v.date,type:t,party:v.party,gstin:v.gstin,pos:v.pos,narr:v.narr,lines:L,meta,k,ka,due:v.due||'',inv:v.inv||'',autoRev:v.rev||'',att:v.att||''})},
-async expense(f){need('write');ensureSchema();const d=D(),tx=P(f.amt),rate=Number(f.rate||0),tax=Math.round(tx*rate/100),tot=tx+tax;const ac=acct(f.cat);if(!ac||String(ac.type||'').trim().toUpperCase()!=='E'||!ac.on)throw Error('Select a valid active Expense account (add one in Chart of accounts first)');
+const payload={date:v.date,type:t,party:v.party,gstin:v.gstin,pos:v.pos,narr:v.narr,lines:L,meta,k,ka,due:v.due||'',inv:v.inv||'',autoRev:v.rev||'',att:v.att||''};
+return editId?await B.updateEntry(editId,payload):await B.post(payload)},
+async ensureExpenseAcct(raw){
+  const label=String(raw||'').trim().replace(/\s+/g,' ').slice(0,80);
+  if(!label)throw Error('Enter an expense category (e.g. Rent).');
+  const d=D(),low=label.toLowerCase();
+  const match=(d.acc||[]).find(a=>String(a.type||'').trim().toUpperCase()==='E'&&(String(a.code).toLowerCase()===low||String(a.name||'').trim().toLowerCase()===low||(a.code+' '+a.name).toLowerCase()===low));
+  if(match){
+    if(!match.on)await B.toggleAcct(match.code);
+    return{code:String(match.code),name:match.name};
+  }
+  const used=new Set((d.acc||[]).map(a=>String(a.code)));
+  const canonical=[
+    [/\bpurchase|cost\s+of\s+(goods|materials)\b/i,'5000'],
+    [/\b(salar|wages|payroll|staff\s*cost)\b/i,'5100'],
+    [/\brent\b/i,'5200'],
+    [/\b(professional\s*fees?|audit\s*fees?|consultancy|legal\s*fees?)\b/i,'5300'],
+    [/\bdepreciation\b/i,'5400'],
+    [/\bother\s*expenses?\b/i,'5900']
+  ];
+  let code='';
+  for(const [rx,pref] of canonical){
+    if(rx.test(label)&&!used.has(pref)){code=pref;break}
+  }
+  if(!code){
+    let n=5500;
+    while(used.has(String(n)))n+=10;
+    code=String(n);
+  }
+  await B.addAcct({code,name:label,type:'E'});
+  return{code,name:label};
+},
+async expense(f){need('write');ensureSchema();const d=D(),editId=f.editId||'',tx=P(f.amt),rate=Number(f.rate||0),tax=Math.round(tx*rate/100),tot=tx+tax;
+if(!String(f.cat||'').trim())throw Error('Enter an expense category (e.g. Rent).');
 if(f.gstin&&!GSTIN.test(f.gstin))throw Error('Vendor GSTIN format is invalid');
 if(f.gstin&&f.pos&&f.gstin.slice(0,2)!==f.pos)throw Error('Vendor GSTIN state does not match place of supply');
-if(f.inv&&d.entries.some(e=>!e.revBy&&!e.revOf&&e.party===(f.party||'')&&e.inv===f.inv))throw Error('Duplicate bill/invoice number "'+f.inv+'" for this vendor');
+if(f.inv&&d.entries.some(e=>e.id!==editId&&!e.revBy&&!e.revOf&&e.party===(f.party||'')&&e.inv===f.inv))throw Error('Duplicate bill/invoice number "'+f.inv+'" for this vendor');
 const pos=f.pos||d.set.state,intra=pos===d.set.state,c=intra?Math.floor(tax/2):0,s=intra?tax-c:0,i=intra?0:tax;
+const crAcct=f.payAcct||await B.ensureTradePayablesAcct(),isBill=!f.payAcct;
+const expInfo=await B.ensureExpenseAcct(f.cat);const catCode=expInfo.code,catLabel=expInfo.name;
 const tl=[];
 for(const [code,amt] of [['1200',c],['1201',s],['1202',i]]){
   if(!amt)continue;
   tl.push([await B.ensureInputGstAcct(code),amt]);
 }
-const crAcct=f.payAcct||B.pickAcct('2000','L','Trade Payables'),isBill=!f.payAcct;
-const lines=[{c:f.cat,dr:tx,cr:0},...tl.map(x=>({c:x[0],dr:x[1],cr:0})),{c:crAcct,dr:0,cr:tot}];
+const lines=[{c:catCode,dr:tx,cr:0},...tl.map(x=>({c:x[0],dr:x[1],cr:0})),{c:crAcct,dr:0,cr:tot}];
 await B.ensureParty(f.party,f.gstin,'V');
-return await B.post({date:f.date,type:isBill?'PURCHASE':'PAYMENT',src:'expense',party:f.party||'',gstin:f.gstin||'',pos,narr:f.narr||(ac.name+(f.att?' ['+f.att+']':'')),lines,meta:{tx,c,s,i,rate,inv:f.inv||'',expCat:f.cat},k:isBill?'P+':undefined,ka:isBill?tot:0,due:f.due||'',inv:f.inv||'',att:f.att||''})},
+const payload={date:f.date,type:isBill?'PURCHASE':'PAYMENT',src:'expense',party:f.party||'',gstin:f.gstin||'',pos,narr:f.narr||(catLabel+(f.att?' ['+f.att+']':'')),lines,meta:{tx,c,s,i,rate,inv:f.inv||'',expCat:catCode,expCatLabel:catLabel},k:isBill?'P+':undefined,ka:isBill?tot:0,due:f.due||'',inv:f.inv||'',att:f.att||''};
+return editId?await B.updateEntry(editId,payload):await B.post(payload)},
 async saveDraft(f){
   need('write');ensureSchema();
   const d=D();d.drafts??=[];
@@ -593,31 +768,70 @@ async reverse(id){
   audit('REVERSE','entry',o.id,null,{by:r.no});
   save();
 },
-bal(from,to){const m={};D().entries.forEach(e=>{if((from&&e.date<from)||(to&&e.date>to))return;e.lines.forEach(l=>{const x=m[l.c]??={dr:0,cr:0};x.dr+=l.dr;x.cr+=l.cr})});return m},
-net(a,m){const x=m[a.code]||{dr:0,cr:0};return'AE'.includes(a.type)?x.dr-x.cr:x.cr-x.dr},
-rep(from,to){need('reports');const m=B.bal(from,to),acc=D().acc,sum=t=>acc.filter(a=>a.type==t).reduce((s,a)=>s+B.net(a,m),0);const inc=sum('I'),exp=sum('E');return{m,inc,exp,profit:inc-exp,A:sum('A'),L:sum('L'),Q:sum('Q')}},
-summary(f,t){need('reports');const d=D(),r=B.rep(f,t),rb=B.rep(null,t),g=c=>rb.m[c]||{dr:0,cr:0},nd=c=>g(c).dr-g(c).cr,nc=c=>-nd(c);const out=nc('2100')+nc('2101')+nc('2102'),inp=nd('1200')+nd('1201')+nd('1202'),sales=nc('4000');
-const bankUnrec=(d.bank||[]).filter(x=>!x.m).reduce((s,x)=>s+x.amt,0);
-const bankUnrecCount=(d.bank||[]).filter(x=>!x.m).length;
-const currA=d.acc.filter(a=>a.type==='A'&&!['1500','1510'].includes(a.code)).reduce((s,a)=>s+B.net(a,rb.m),0);
-const currL=d.acc.filter(a=>a.type==='L'&&a.code!=='2200').reduce((s,a)=>s+B.net(a,rb.m),0);
-const cashCodes=d.acc.some(a=>a.code==='1000'||a.code==='1010')?['1000','1010']:d.acc.filter(a=>a.type==='A'&&/cash|bank|upi/i.test(a.name)).map(a=>a.code);
-const rec=nd('1100'),pay=nc('2000');
-const purch=d.acc.filter(a=>a.code==='5000').reduce((s,a)=>s+B.net(a,r.m),0);
-const debtorDays=r.inc>0&&rec>0?Math.round((rec/r.inc)*365):null;
-const creditorDays=(purch||r.exp)>0&&pay>0?Math.round((pay/(purch||r.exp))*365):null;
-let prevProfit=null,prevInc=null;
-if(f&&t){const len=Math.max(1,Math.round((Date.parse(t)-Date.parse(f))/864e5)+1);const pTo=new Date(Date.parse(f)-864e5).toISOString().slice(0,10);const pFrom=new Date(Date.parse(pTo)-(len-1)*864e5).toISOString().slice(0,10);const pr=B.rep(pFrom,pTo);prevProfit=pr.profit;prevInc=pr.inc}
-const expBreak=d.acc.filter(a=>a.type==='E').map(a=>({code:a.code,name:a.name,amt:B.net(a,r.m)})).filter(x=>x.amt>0).sort((a,b)=>b.amt-a.amt);
-const tdsPayable=nc('2120');
-const draftsCount=(d.drafts||[]).length;
-const g2bMismatch=(d.g2b||[]).length?B.g2bMatch().filter(x=>x[2]!=='Matched').length:0;
-const overdueDays=Number((d.set.alerts&&d.set.alerts.overdueDays)||30);
-const overdueCount=B.ageing('R').filter(x=>x.tot>0&&((overdueDays<=30&&x.b[1]>0)||x.b[2]>0||x.b[3]>0||x.b[4]>0)).length;
-return{...r,cash:cashCodes.reduce((s,c)=>s+nd(c),0),bankUnrec,bankUnrecCount,rec,pay,out,inp,gst:out-inp,tdsPayable,gm:sales?(sales-nd('5000'))/sales:null,nm:r.inc?r.profit/r.inc:null,currRatio:currL>0?currA/currL:null,debtorDays,creditorDays,prevProfit,prevInc,expBreak,bsA:rb.A,bsL:rb.L,bsQ:rb.Q+rb.profit,draftsCount,g2bMismatch,overdueCount}},
-dailySummary(day){const dt=day||today(),d=D(),es=d.entries.filter(e=>e.date===dt&&!e.revOf&&!e.revBy);let sales=0,purchases=0,receipts=0,payments=0,expenses=0;
+bal(from,to){
+  const m={};
+  const f=normIsoDate(from),t=normIsoDate(to);
+  (D().entries||[]).forEach(e=>{
+    if(!isPostedEntry(e))return;
+    const dt=normIsoDate(e.date);
+    if((f&&dt<f)||(t&&dt>t))return;
+    (e.lines||[]).forEach(l=>{
+      const code=String(l&&l.c!=null?l.c:(l&&l.code!=null?l.code:'')).trim();
+      if(!code)return;
+      const dr=Number.isFinite(Number(l.dr))?Math.round(Number(l.dr)):0;
+      const cr=Number.isFinite(Number(l.cr))?Math.round(Number(l.cr)):0;
+      const x=m[code]??={dr:0,cr:0};
+      x.dr+=dr;x.cr+=cr;
+    });
+  });
+  return m;
+},
+net(a,m){const x=m[String(a.code||'').trim()]||{dr:0,cr:0};return'AE'.includes(effectiveAcctType(a))?x.dr-x.cr:x.cr-x.dr},
+rep(from,to){
+  need('reports');
+  const m=B.bal(from,to),rawAcc=D().acc||[];
+  const acc=buildAccountsByCode(rawAcc,m);
+  const known=new Set(rawAcc.map(a=>String(a.code||'').trim()));
+  const unmappedCodes=Object.keys(m).filter(c=>!known.has(c)&&(m[c].dr||m[c].cr));
+  const sum=t=>acc.filter(a=>effectiveAcctType(a)===t).reduce((s,a)=>s+B.net(a,m),0);
+  const inc=sum('I'),exp=sum('E');
+  return{m,inc,exp,profit:inc-exp,A:sum('A'),L:sum('L'),Q:sum('Q'),unmappedCodes};
+},
+summary(f,t){
+  need('reports');
+  const d=D(),r=B.rep(f,t),rb=B.rep(null,t);
+  const acc=buildAccountsByCode(d.acc||[],rb.m);
+  const sumCodes=codes=>acc.filter(a=>codes.includes(String(a.code||'').trim())).reduce((s,a)=>s+B.net(a,rb.m),0);
+  const sumMatch=(type,rx,fallbackCodes)=>acc.filter(a=>effectiveAcctType(a)===type&&(fallbackCodes.includes(String(a.code||'').trim())||rx.test(String(a.name||'')))).reduce((s,a)=>s+B.net(a,rb.m),0);
+  const sumMatchPeriod=(type,rx,fallbackCodes)=>acc.filter(a=>effectiveAcctType(a)===type&&(fallbackCodes.includes(String(a.code||'').trim())||rx.test(String(a.name||'')))).reduce((s,a)=>s+B.net(a,r.m),0);
+  const out=sumMatch('L',/output\s*(cgst|sgst|igst|gst)|\bgst\s*payable\b/i,['2100','2101','2102','2110']);
+  const inp=sumMatch('A',/input\s*(cgst|sgst|igst|gst)/i,['1200','1201','1202']);
+  const sales=sumMatchPeriod('I',/\bsales\b|revenue|turnover/i,['4000']);
+  const bankUnrec=(d.bank||[]).filter(x=>!x.m).reduce((s,x)=>s+x.amt,0);
+  const bankUnrecCount=(d.bank||[]).filter(x=>!x.m).length;
+  const fixedCodes=new Set(acc.filter(a=>isFixedAssetAcct(a)).map(a=>String(a.code)));
+  const loanCodes=new Set(acc.filter(a=>isLoanAcct(a)).map(a=>String(a.code)));
+  const currA=acc.filter(a=>effectiveAcctType(a)==='A'&&!fixedCodes.has(String(a.code))).reduce((s,a)=>s+B.net(a,rb.m),0);
+  const currL=acc.filter(a=>effectiveAcctType(a)==='L'&&!loanCodes.has(String(a.code))).reduce((s,a)=>s+B.net(a,rb.m),0);
+  const cashCodes=acc.filter(a=>isCashBankAcct(a)).map(a=>String(a.code));
+  const rec=sumMatch('A',/receivable|debtor/i,['1100']);
+  const pay=sumMatch('L',/trade\s*payable|creditor|accounts?\s*payable/i,['2000']);
+  const purch=sumMatchPeriod('E',/\bpurchase(?:s)?\b|cost\s+of\s+(goods|materials)/i,['5000']);
+  const debtorDays=r.inc>0&&rec>0?Math.round((rec/r.inc)*365):null;
+  const creditorDays=(purch||r.exp)>0&&pay>0?Math.round((pay/(purch||r.exp))*365):null;
+  let prevProfit=null,prevInc=null;
+  if(f&&t){const len=Math.max(1,Math.round((Date.parse(t)-Date.parse(f))/864e5)+1);const pTo=new Date(Date.parse(f)-864e5).toISOString().slice(0,10);const pFrom=new Date(Date.parse(pTo)-(len-1)*864e5).toISOString().slice(0,10);const pr=B.rep(pFrom,pTo);prevProfit=pr.profit;prevInc=pr.inc}
+  const expBreak=acc.filter(a=>effectiveAcctType(a)==='E').map(a=>({code:a.code,name:a.name,amt:B.net(a,r.m)})).filter(x=>x.amt>0).sort((a,b)=>b.amt-a.amt);
+  const tdsPayable=sumMatch('L',/\btds\b/i,['2120']);
+  const draftsCount=(d.drafts||[]).length;
+  const g2bMismatch=(d.g2b||[]).length?B.g2bMatch().filter(x=>x[2]!=='Matched').length:0;
+  const overdueDays=Number((d.set.alerts&&d.set.alerts.overdueDays)||30);
+  const overdueCount=B.ageing('R').filter(x=>x.tot>0&&((overdueDays<=30&&x.b[1]>0)||x.b[2]>0||x.b[3]>0||x.b[4]>0)).length;
+  return{...r,cash:sumCodes(cashCodes),bankUnrec,bankUnrecCount,rec,pay,out,inp,gst:out-inp,tdsPayable,gm:sales?(sales-purch)/sales:null,nm:r.inc?r.profit/r.inc:null,currRatio:currL>0?currA/currL:null,debtorDays,creditorDays,prevProfit,prevInc,expBreak,bsA:rb.A,bsL:rb.L,bsQ:rb.Q+rb.profit,draftsCount,g2bMismatch,overdueCount};
+},
+dailySummary(day){const dt=day||today(),d=D(),es=(d.entries||[]).filter(e=>isPostedEntry(e)&&e.date===dt&&!e.revOf&&!e.revBy);let sales=0,purchases=0,receipts=0,payments=0,expenses=0;
 es.forEach(e=>{if(e.type==='SALES')sales+=e.total;else if(e.type==='PURCHASE')purchases+=e.total;else if(e.type==='RECEIPT')receipts+=e.total;else if(e.type==='PAYMENT')payments+=e.total;if(e.src==='expense'||e.type==='PURCHASE')expenses+=e.lines.filter(l=>{const a=acct(l.c);return a&&a.type==='E'}).reduce((s,l)=>s+l.dr,0)});
-return{day:dt,todayCount:es.length,draftCount:(d.drafts||[]).length,postedCount:d.entries.filter(e=>!e.revOf&&!e.revBy).length,sales,purchases,receipts,payments,expenses}},
+return{day:dt,todayCount:es.length,draftCount:(d.drafts||[]).length,postedCount:(d.entries||[]).filter(e=>isPostedEntry(e)&&!e.revOf&&!e.revBy).length,sales,purchases,receipts,payments,expenses}},
 preview(text){need('write');const d=D(),rows=parseCSV(text),h=rows.shift().map(x=>x.toLowerCase()),ix=k=>h.indexOf(k);if(['ref','date','account','debit','credit'].some(k=>ix(k)<0))throw Error('Header row must be: ref,date,account,debit,credit,narration');const g={};
 rows.forEach((r,n)=>{const k=r[ix('ref')];(g[k]??={ref:k,date:isoD(r[ix('date')]),narr:r[ix('narration')]||'',lines:[],errs:[]}).lines.push({n:n+2,a:r[ix('account')],dr:r[ix('debit')],cr:r[ix('credit')]})});
 const gs=Object.values(g).map(x=>{let dr=0,cr=0;x.pl=x.lines.map(l=>{const a=d.acc.find(a=>a.code==l.a)||d.acc.find(a=>a.name.toLowerCase()==(l.a||'').toLowerCase());if(!a)x.errs.push('Row '+l.n+': account "'+l.a+'" not found');const p=Math.round(Number(l.dr||0)*100),q=Math.round(Number(l.cr||0)*100);if(isNaN(p)||isNaN(q))x.errs.push('Row '+l.n+': amount is not a number');dr+=p;cr+=q;return{c:a&&a.code,dr:p,cr:q}});
@@ -768,7 +982,7 @@ async bankPost(ac){
   }
   save();return n;
 },
-async tdsPay(f){need('write');ensureSchema();const a=P(f.amt);return f.rec?await B.post({date:f.date,type:'RECEIPT',party:f.party,narr:'TDS deducted by customer',k:'R-',ka:a,lines:[{c:B.pickAcct('1210','A','TDS Receivable'),dr:a,cr:0},{c:B.pickAcct('1100','A','Trade Receivables'),dr:0,cr:a}]}):await B.post({date:f.date,type:'PAYMENT',narr:'TDS challan '+(f.ch||''),lines:[{c:B.pickAcct('2120','L','TDS Payable'),dr:a,cr:0},{c:f.bank||B.pickAcct(['1010','1000'],'A','Cash / Bank'),dr:0,cr:a}]})},
+async tdsPay(f){need('write');ensureSchema();const a=P(f.amt);return f.rec?await B.post({date:f.date,type:'RECEIPT',party:f.party,narr:'TDS deducted by customer',k:'R-',ka:a,lines:[{c:await B.ensureCoreAcct('1210','A','TDS Receivable',/\btds\b/i),dr:a,cr:0},{c:await B.ensureTradeReceivablesAcct(),dr:0,cr:a}]}):await B.post({date:f.date,type:'PAYMENT',narr:'TDS challan '+(f.ch||''),lines:[{c:await B.ensureCoreAcct('2120','L','TDS Payable',/\btds\b/i),dr:a,cr:0},{c:f.bank||await B.ensureCashBankAcct(),dr:0,cr:a}]})},
 async g2bImport(t,fileObj){
   need('write');ensureSchema();
   const j=JSON.parse(t),o=[];
@@ -888,7 +1102,378 @@ return B})();
 const $=s=>document.querySelector(s),v=i=>($('#'+i)||{value:''}).value.trim(),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const inr=p=>{const n=p===''||p==null?0:Number(p);const safe=Number.isFinite(n)?Math.round(n):0;const neg=safe<0,a=Math.abs(safe),r=String(Math.floor(a/100));let s=r.length>3?r.slice(0,-3).replace(/\B(?=(\d{2})+(?!\d))/g,',')+','+r.slice(-3):r;return(neg?'-':'')+'₹'+s+'.'+String(a%100).padStart(2,'0')};
 const fd=d=>d?d.split('-').reverse().join('-'):'',Pp=p=>({p}),pct=x=>x==null?'—':(x*100).toFixed(1)+'%';
-const ui={page:'dash',arg:null,landingPage:'home',lpSection:'home',lpFeatCat:'All',lpFeatSel:'01',lpBusy:false,rep:'tb',from:'',to:'',imp:null,txt:'',msg:null,dlg:null,navOpen:false,heroAnimated:false,openGroups:{},sheetSecret:''};let EX=[];
+const ui={page:'dash',arg:null,landingPage:'home',lpSection:'home',lpFeatCat:'All',lpFeatSel:'01',lpBusy:false,rep:'pl',from:'',to:'',imp:null,txt:'',msg:null,dlg:null,navOpen:false,heroAnimated:false,openGroups:{},sheetSecret:'',led:{from:'',to:'',acct:'',type:'',q:'',page:1,pageSize:25,loading:false,error:''},ledDraft:{from:'',to:'',acct:'',type:'',q:''},repState:{type:'pl',from:'',to:'',loading:false,error:''},repDraft:{type:'pl',from:'',to:''}};let EX=[];
+
+/* ================= ACCOUNTING HELPERS (PURE, SHARED, READ-ONLY) ================= */
+function normAcctType(raw){
+  const s=String(raw||'').trim().toUpperCase();
+  if(s==='A'||s==='L'||s==='Q'||s==='I'||s==='E')return s;
+  if(s==='ASSET'||s==='ASSETS')return'A';
+  if(s==='LIABILITY'||s==='LIABILITIES')return'L';
+  if(s==='EQUITY'||s==='CAPITAL')return'Q';
+  if(s==='INCOME'||s==='REVENUE')return'I';
+  if(s==='EXPENSE'||s==='EXPENSES')return'E';
+  return s||'U';
+}
+function normIsoDate(raw){
+  const s=String(raw||'').trim();
+  if(!s)return'';
+  const iso=s.match(/^(\d{4}-\d{2}-\d{2})/);
+  if(iso)return iso[1];
+  const dmy=s.match(/^(\d{2})[-/](\d{2})[-/](\d{4})$/);
+  if(dmy)return`${dmy[3]}-${dmy[2]}-${dmy[1]}`;
+  return'';
+}
+function isInputGstAcct(a){
+  if(!a)return false;
+  const c=String(a.code||'').trim(),n=String(a.name||'');
+  return c==='1200'||c==='1201'||c==='1202'||/\binput\s*(cgst|sgst|igst|gst)\b/i.test(n);
+}
+function isPurchasesAcct(a){
+  if(!a)return false;
+  const c=String(a.code||'').trim(),n=String(a.name||'');
+  if(c==='5000')return true;
+  if(/\b(payable|receivable|order|advance|gst|cgst|sgst|igst|tds|inventory|stock|return)\b/i.test(n))return false;
+  return/\bpurchase(?:s)?\b|cost\s+of\s+(goods|materials)/i.test(n);
+}
+const STD_ACCT_META={
+  '1000':['Cash in Hand','A'],'1010':['Bank Account','A'],'1100':['Trade Receivables','A'],
+  '1200':['Input CGST','A'],'1201':['Input SGST','A'],'1202':['Input IGST','A'],
+  '1210':['TDS Receivable','A'],'1500':['Fixed Assets','A'],'1510':['Accumulated Depreciation','A'],
+  '2000':['Trade Payables','L'],'2100':['Output CGST','L'],'2101':['Output SGST','L'],
+  '2102':['Output IGST','L'],'2110':['GST Payable','L'],'2120':['TDS Payable','L'],
+  '2200':['Loans','L'],'3000':['Share Capital','Q'],'3100':['Reserves and Surplus','Q'],
+  '3200':['Retained Earnings','Q'],'4000':['Sales','I'],'4100':['Other Income','I'],
+  '5000':['Purchases','E'],'5100':['Salaries','E'],'5200':['Rent','E'],
+  '5300':['Professional Fees','E'],'5400':['Depreciation','E'],'5900':['Other Expenses','E']
+};
+function effectiveAcctType(a){
+  if(!a)return'U';
+  if(isInputGstAcct(a))return'A';
+  const c=String(a.code||'').trim();
+  const t=normAcctType(a.type);
+  if(isPurchasesAcct(a)&&(t==='U'||t==='A'||!t))return'E';
+  if((t==='U'||!t)&&STD_ACCT_META[c])return STD_ACCT_META[c][1];
+  return t||'U';
+}
+function isPostedEntry(e){
+  if(!e||typeof e!=='object')return false;
+  const st=String(e.status||'POSTED').trim().toUpperCase();
+  return st==='POSTED';
+}
+function isCashAcct(a){
+  if(!a||String(a.type||'').toUpperCase()!=='A')return false;
+  const c=String(a.code||''),n=String(a.name||'');
+  if(c==='1000')return true;
+  if(c==='1010'||c==='1100'||c==='1200'||c==='1201'||c==='1202'||c==='1210'||c==='1500'||c==='1510')return false;
+  return/\b(cash|petty)\b/i.test(n)&&!/bank|clearing/i.test(n);
+}
+function isBankAcct(a){
+  if(!a||String(a.type||'').toUpperCase()!=='A')return false;
+  const c=String(a.code||''),n=String(a.name||'');
+  if(c==='1010')return true;
+  if(c==='1000'||c==='1100'||c==='1200'||c==='1201'||c==='1202'||c==='1210'||c==='1500'||c==='1510')return false;
+  return/\b(bank|upi|checking|current\s*account)\b/i.test(n)&&!/receivable|charge|fee/i.test(n);
+}
+function isCashBankAcct(a){
+  return isCashAcct(a)||isBankAcct(a);
+}
+function isReceivableAcct(a){
+  if(!a||String(a.type||'').trim().toUpperCase()!=='A')return false;
+  const c=String(a.code||'').trim(),n=String(a.name||'');
+  if(c==='1100')return true;
+  if(c==='1000'||c==='1010'||c==='1200'||c==='1201'||c==='1202'||c==='1210'||c==='1500'||c==='1510')return false;
+  return/\b(receivable|debtor)s?\b/i.test(n)&&!/\btds\b/i.test(n);
+}
+function getCashBankAccts(acc){
+  const active=(acc||[]).filter(a=>a&&a.on&&String(a.type||'').trim().toUpperCase()==='A');
+  const isExcludedAsset=a=>{
+    const c=String(a.code||'').trim(),n=String(a.name||'');
+    if(isReceivableAcct(a))return true;
+    if(['1200','1201','1202','1210','1500','1510'].includes(c))return true;
+    if(/\b(input\s*(cgst|sgst|igst|gst)|tds\s*receiv|accumulated\s*dep|fixed\s*asset)\b/i.test(n))return true;
+    return false;
+  };
+  const candidates=active.filter(a=>!isExcludedAsset(a));
+  const rank=a=>{
+    const c=String(a.code||'').trim();
+    if(c==='1010')return 0;
+    if(c==='1000')return 1;
+    if(isCashBankAcct(a))return 2;
+    return 3;
+  };
+  return candidates.sort((a,b)=>rank(a)-rank(b)||String(a.code||'').localeCompare(String(b.code||'')));
+}
+function isFixedAssetAcct(a){
+  if(!a||String(a.type||'').toUpperCase()!=='A')return false;
+  const c=String(a.code||''),n=String(a.name||'');
+  return c==='1500'||c==='1510'||/\b(fixed\s*asset|accumulated\s*depreciation|machinery|equipment|building|land|vehicle|furniture|computer|plant)\b/i.test(n);
+}
+function isLoanAcct(a){
+  if(!a||String(a.type||'').toUpperCase()!=='L')return false;
+  const c=String(a.code||''),n=String(a.name||'');
+  return c==='2200'||/\b(loan|borrow|overdraft|mortgage|finance|debenture)\b/i.test(n);
+}
+function acctBalanceLabel(type,signedBal){
+  const t=String(type||'').toUpperCase();
+  const drNormal='AE'.includes(t);
+  if(signedBal===0)return{text:inr(0),side:'',cls:''};
+  const isNatural=signedBal>0;
+  const side=drNormal?(isNatural?'Dr':'Cr'):(isNatural?'Cr':'Dr');
+  return{text:inr(Math.abs(signedBal)),side,cls:side==='Dr'?'is-dr':'is-cr'};
+}
+function registerExport(name,head,rows,pdfRows,nc){
+  return EX.push({name,head,rows,pdfRows,nc})-1;
+}
+function sortEntriesChrono(entries){
+  return[...(entries||[])].sort((a,b)=>{
+    const da=String(a&&a.date||''),db=String(b&&b.date||'');
+    if(da!==db)return da<db?-1:1;
+    const aa=Number(a&&a.at)||0,ab=Number(b&&b.at)||0;
+    if(aa!==ab)return aa-ab;
+    return String(a&&a.no||'').localeCompare(String(b&&b.no||''));
+  });
+}
+function computeLedgerIntegrity(entries,accounts){
+  const posted=(entries||[]).filter(isPostedEntry);
+  const accMap=new Map((accounts||[]).map(a=>[String(a.code),a]));
+  const byNo={};
+  const dupNos=[];
+  const unbalanced=[];
+  const unmapped=new Set();
+  const revPairs=[];
+  posted.forEach(e=>{
+    const no=String(e.no||'').trim();
+    if(no){byNo[no]=(byNo[no]||0)+1}
+    let dr=0,cr=0;
+    (e.lines||[]).forEach(l=>{
+      const c=String(l&&l.c!=null?l.c:'').trim();
+      if(c&&!accMap.has(c))unmapped.add(c);
+      dr+=Number.isFinite(Number(l&&l.dr))?Math.round(Number(l.dr)):0;
+      cr+=Number.isFinite(Number(l&&l.cr))?Math.round(Number(l.cr)):0;
+    });
+    if(dr!==cr)unbalanced.push(no||e.id);
+    if(e.revBy)revPairs.push(no);
+  });
+  Object.entries(byNo).forEach(([no,cnt])=>{if(cnt>1)dupNos.push(`${no} (×${cnt})`)});
+  return{dupNos,unbalanced,unmapped:[...unmapped],revCount:revPairs.length,hasIssues:dupNos.length>0||unbalanced.length>0||unmapped.size>0};
+}
+function buildAccountsByCode(accounts,m){
+  const map=new Map();
+  (accounts||[]).forEach(a=>{
+    const code=String(a.code||'').trim();
+    if(!code)return;
+    const effType=effectiveAcctType(a);
+    map.set(code,{...a,code,type:effType});
+  });
+  if(m){
+    Object.keys(m).forEach(rawCode=>{
+      const code=String(rawCode||'').trim();
+      if(code&&!map.has(code)&&(m[rawCode].dr||m[rawCode].cr)){
+        const std=STD_ACCT_META[code];
+        map.set(code,{code,name:std?std[0]:'Unmapped ('+code+')',type:std?std[1]:'U',on:false,unmapped:!std});
+      }
+    });
+  }
+  return[...map.values()].sort((a,b)=>String(a.code).localeCompare(String(b.code),undefined,{numeric:true}));
+}
+function classifyPnLIncome(a){
+  const c=String(a.code||'').trim(),n=String(a.name||'');
+  if(c==='4000'||(/\bsales\b|revenue|turnover/i.test(n)&&!/other\s*income|return/i.test(n)))return'Sales';
+  return'Other Income';
+}
+function classifyPnLExpense(a){
+  const c=String(a.code||'').trim(),n=String(a.name||'');
+  if(isPurchasesAcct(a))return'Purchases';
+  if(c==='5200'||/\brent\b/i.test(n))return'Rent';
+  if(c==='5100'||/\b(salar|wages|payroll|staff\s*cost|employee)\b/i.test(n))return'Salaries';
+  if(c==='5300'||/\b(professional\s*fees?|audit\s*fees?|consultancy|legal\s*fees?)\b/i.test(n))return'Professional Fees';
+  if(c==='5400'||/\bdepreciation\b/i.test(n))return'Depreciation';
+  return'Other Expenses';
+}
+function buildProfitAndLoss(from,to){
+  const m=B.bal(from,to);
+  const acc=buildAccountsByCode(B.d().acc||[],m);
+  const incBuckets={Sales:[], 'Other Income':[]};
+  const expBuckets={Purchases:[],Rent:[],Salaries:[],'Professional Fees':[],Depreciation:[],'Other Expenses':[]};
+  acc.forEach(a=>{
+    const ty=effectiveAcctType(a);
+    if(ty==='I'){
+      const v=B.net(a,m);
+      if(v!==0)incBuckets[classifyPnLIncome(a)].push({code:a.code,name:a.name,amt:v});
+    }else if(ty==='E'){
+      const v=B.net(a,m);
+      if(v!==0)expBuckets[classifyPnLExpense(a)].push({code:a.code,name:a.name,amt:v});
+    }
+  });
+  const mkRows=(keys,buckets)=>keys.map(k=>{
+    const items=buckets[k]||[];
+    const total=items.reduce((s,x)=>s+x.amt,0);
+    return{label:k,total,items};
+  });
+  const incomeRows=mkRows(['Sales','Other Income'],incBuckets);
+  const expenseRows=mkRows(['Purchases','Rent','Salaries','Professional Fees','Depreciation','Other Expenses'],expBuckets);
+  const totalIncome=incomeRows.reduce((s,r)=>s+r.total,0);
+  const totalExpenses=expenseRows.reduce((s,r)=>s+r.total,0);
+  const netProfit=totalIncome-totalExpenses;
+  return{incomeRows,expenseRows,totalIncome,totalExpenses,netProfit,from:from||'',to:to||''};
+}
+function dayBefore(iso){
+  if(!iso)return'';
+  const dt=new Date(iso+'T00:00:00Z');
+  if(isNaN(dt.getTime()))return'';
+  dt.setUTCDate(dt.getUTCDate()-1);
+  return dt.toISOString().slice(0,10);
+}
+function classifyBSAsset(a){
+  const c=String(a.code||''),n=String(a.name||'');
+  if(isCashAcct(a))return'Cash';
+  if(isBankAcct(a))return'Bank';
+  if(c==='1100'||/receivable|debtor/i.test(n)&&!/tds/i.test(n))return'Trade Receivables';
+  if(c==='1200'||c==='1201'||c==='1202'||/input\s*(cgst|sgst|igst|gst)/i.test(n))return'Input GST';
+  if(isFixedAssetAcct(a))return'Fixed Assets';
+  return'Other Assets';
+}
+function classifyBSLiab(a){
+  const c=String(a.code||''),n=String(a.name||'');
+  if(c==='2000'||/trade\s*payable|creditor|accounts?\s*payable/i.test(n))return'Trade Payables';
+  if(c==='2100'||c==='2101'||c==='2102'||c==='2110'||/output\s*(cgst|sgst|igst|gst)|\bgst\s*payable\b/i.test(n))return'Output GST';
+  if(c==='2120'||/\btds\b/i.test(n))return'TDS Payable';
+  return'Other Liabilities';
+}
+function buildBalanceSheet(from,to){
+  const mCum=B.bal(null,to);
+  const acc=buildAccountsByCode(B.d().acc||[],mCum);
+  const mCur=B.bal(from,to);
+  const sumProfit=m=>acc.reduce((s,a)=>{const ty=effectiveAcctType(a);return ty==='I'?s+B.net(a,m):ty==='E'?s-B.net(a,m):s},0);
+  const currentProfit=sumProfit(mCur);
+  const priorEnd=from?dayBefore(normIsoDate(from)):'';
+  const priorProfit=priorEnd?sumProfit(B.bal(null,priorEnd)):0;
+  const assetBuckets={Cash:[],Bank:[],'Trade Receivables':[],'Input GST':[],'Fixed Assets':[],'Other Assets':[]};
+  const liabBuckets={'Trade Payables':[],'Output GST':[],'TDS Payable':[],'Other Liabilities':[]};
+  const shareCapItems=[];
+  const retainedItems=[];
+  acc.forEach(a=>{
+    const v=B.net(a,mCum);
+    if(v===0)return;
+    const ty=effectiveAcctType(a);
+    if(ty==='A'){
+      assetBuckets[classifyBSAsset(a)].push({code:a.code,name:a.name,amt:v});
+    }else if(ty==='L'){
+      liabBuckets[classifyBSLiab(a)].push({code:a.code,name:a.name,amt:v});
+    }else if(ty==='Q'){
+      const isSC=String(a.code)==='3000'||/\bshare\s*capital|capital\b/i.test(String(a.name||''));
+      if(isSC)shareCapItems.push({code:a.code,name:a.name,amt:v});
+      else retainedItems.push({code:a.code,name:a.name,amt:v});
+    }
+  });
+  if(priorProfit!==0){
+    retainedItems.push({code:'',name:'Prior Period Profit / (Loss)',amt:priorProfit});
+  }
+  const mkRows=(keys,buckets)=>keys.map(k=>{
+    const items=buckets[k]||[];
+    return{label:k,total:items.reduce((s,x)=>s+x.amt,0),items};
+  });
+  const assetRows=mkRows(['Cash','Bank','Trade Receivables','Input GST','Fixed Assets','Other Assets'],assetBuckets);
+  const liabRows=mkRows(['Trade Payables','Output GST','TDS Payable','Other Liabilities'],liabBuckets);
+  const totalAssets=assetRows.reduce((s,r)=>s+r.total,0);
+  const totalLiabilities=liabRows.reduce((s,r)=>s+r.total,0);
+  const shareCapital=shareCapItems.reduce((s,x)=>s+x.amt,0);
+  const retainedEarnings=retainedItems.reduce((s,x)=>s+x.amt,0);
+  const equityRows=[
+    {label:'Share Capital',total:shareCapital,items:shareCapItems},
+    {label:'Retained Earnings',total:retainedEarnings,items:retainedItems},
+    {label:'Current Period Profit',total:currentProfit,items:[]}
+  ];
+  const totalEquity=shareCapital+retainedEarnings+currentProfit;
+  const totalLiabEq=totalLiabilities+totalEquity;
+  const diff=totalAssets-totalLiabEq;
+  return{assetRows,liabRows,equityRows,totalAssets,totalLiabilities,totalEquity,totalLiabEq,currentProfit,priorProfit,diff,balanced:diff===0,from:from||'',to:to||''};
+}
+function buildTrialBalance(from,to){
+  const m=B.bal(null,to);
+  const acc=buildAccountsByCode(B.d().acc||[],m);
+  let totalDr=0,totalCr=0;
+  const rows=[];
+  acc.forEach(a=>{
+    const x=m[String(a.code)]||{dr:0,cr:0};
+    const net=x.dr-x.cr;
+    if(net===0&&x.dr===0&&x.cr===0)return;
+    const drBal=Math.max(net,0);
+    const crBal=Math.max(-net,0);
+    totalDr+=drBal;
+    totalCr+=crBal;
+    rows.push({code:a.code,name:a.name,type:TY[a.type]||'Unmapped',dr:drBal,cr:crBal,rawDr:x.dr,rawCr:x.cr});
+  });
+  const diff=totalDr-totalCr;
+  return{rows,totalDr,totalCr,diff,balanced:diff===0,from:from||'',to:to||''};
+}
+function buildDirectCashFlow(from,to){
+  const d=B.d(),acc=d.acc||[],accMap=new Map(acc.map(a=>[String(a.code),a]));
+  const cashCodes=new Set(acc.filter(isCashBankAcct).map(a=>String(a.code)));
+  const entries=sortEntriesChrono((d.entries||[]).filter(isPostedEntry));
+  let opening=0,closingLedger=0;
+  const operating=[],investing=[],financing=[];
+  let totalInflow=0,totalOutflow=0;
+  const pushAgg=(arr,key,label,amt)=>{
+    if(!amt)return;
+    const ex=arr.find(x=>x.key===key);
+    if(ex)ex.amt+=amt;
+    else arr.push({key,label,amt});
+  };
+  const classifyCounter=(acctObj,code)=>{
+    if(!acctObj)return'operating';
+    const ty=String(acctObj.type||'').toUpperCase();
+    if(ty==='Q'||isLoanAcct(acctObj))return'financing';
+    if(isFixedAssetAcct(acctObj))return'investing';
+    return'operating';
+  };
+  const fIso=normIsoDate(from),tIso=normIsoDate(to);
+  entries.forEach(e=>{
+    const dt=normIsoDate(e.date);
+    const lines=e.lines||[];
+    let cashDelta=0;
+    const nonCash=[];
+    lines.forEach(l=>{
+      const c=String(l&&l.c!=null?l.c:(l&&l.code!=null?l.code:'')).trim();
+      const dr=Number.isFinite(Number(l.dr))?Math.round(Number(l.dr)):0;
+      const cr=Number.isFinite(Number(l.cr))?Math.round(Number(l.cr)):0;
+      if(cashCodes.has(c))cashDelta+=(dr-cr);
+      else nonCash.push({c,dr,cr,signed:cr-dr});
+    });
+    if((!tIso||dt<=tIso))closingLedger+=cashDelta;
+    if(fIso&&dt<fIso){opening+=cashDelta;return}
+    if(tIso&&dt>tIso)return;
+    if(cashDelta===0)return;
+    if(cashDelta>0)totalInflow+=cashDelta;
+    else totalOutflow+=Math.abs(cashDelta);
+    const sumSigned=nonCash.reduce((s,x)=>s+x.signed,0);
+    const totalWeight=nonCash.reduce((s,x)=>s+Math.abs(x.signed),0)||0;
+    if(!nonCash.length||!totalWeight){
+      pushAgg(operating,'misc','Other operating cash movement',cashDelta);
+      return;
+    }
+    const exactMatch=sumSigned===cashDelta;
+    let allocated=0;
+    nonCash.forEach((nc,idx)=>{
+      const acctObj=accMap.get(nc.c);
+      const bucketName=classifyCounter(acctObj,nc.c);
+      const bucket=bucketName==='financing'?financing:bucketName==='investing'?investing:operating;
+      const isLast=idx===nonCash.length-1;
+      const share=exactMatch?nc.signed:(isLast?(cashDelta-allocated):Math.round(cashDelta*(nc.signed/totalWeight)));
+      allocated+=share;
+      const labelBase=acctObj?acctObj.name:('Account '+nc.c);
+      const dirLabel=share>=0?'Receipts / Inflow — '+labelBase:'Payments / Outflow — '+labelBase;
+      pushAgg(bucket,nc.c+':'+(share>=0?'in':'out'),dirLabel,share);
+    });
+  });
+  const opTotal=operating.reduce((s,x)=>s+x.amt,0);
+  const invTotal=investing.reduce((s,x)=>s+x.amt,0);
+  const finTotal=financing.reduce((s,x)=>s+x.amt,0);
+  const netCashFlow=opTotal+invTotal+finTotal;
+  const closing=opening+netCashFlow;
+  return{opening,totalInflow,totalOutflow,operating,investing,financing,opTotal,invTotal,finTotal,netCashFlow,closing,closingLedger,matched:closing===closingLedger,cashCount:cashCodes.size,from:from||'',to:to||''};
+}
 const THEME_KEY='able_theme_v2';
 function applyTheme(t){
   document.documentElement.setAttribute('data-theme',t);
@@ -1957,11 +2542,73 @@ function attUploadFieldHtml(drItem,featureName,inputId){
   </div>`;
 }
 
+function entryToFormData(e){
+  if(!e)return null;
+  const meta=e.meta&&typeof e.meta==='object'?e.meta:{};
+  const lines=Array.isArray(e.lines)?e.lines:[];
+  const isGst=['SALES','PURCHASE','CREDIT_NOTE','DEBIT_NOTE'].includes(e.type);
+  const rawPaise=(isGst||e.src==='expense')&&Number.isFinite(Number(meta.tx))&&Number(meta.tx)>0?Number(meta.tx):Number(e.total||0);
+  const drL=lines.find(l=>Number(l.dr)>0)||null;
+  const crL=lines.find(l=>Number(l.cr)>0)||null;
+  const rawBankLine=e.type==='RECEIPT'?drL:e.type==='PAYMENT'?crL:null;
+  const bankLine=rawBankLine&&!(e.type==='RECEIPT'&&isReceivableAcct(acctObj(rawBankLine.c)))?rawBankLine:null;
+  function acctObj(c){return(B.d().acc||[]).find(a=>String(a.code||'').trim()===String(c||'').trim())||null;}
+  const expAcctCode=meta.expCat||(drL&&drL.c)||'';
+  const expCatLabel=meta.expCatLabel||acctName(expAcctCode)||'';
+  const isBill=e.src==='expense'&&(e.type==='PURCHASE'||e.k==='P+');
+  return{
+    editId:e.id,
+    no:e.no||'',
+    type:e.type||'SALES',
+    date:e.date||today(),
+    amt:rawPaise>0?(rawPaise/100).toFixed(2):'',
+    party:e.party||'',
+    gstin:e.gstin||'',
+    pos:e.pos||B.d().set.state||'33',
+    rate:meta.rate!==undefined?meta.rate:0,
+    inv:e.inv||meta.inv||'',
+    due:e.due||'',
+    tds:meta.sec||'',
+    hsn:meta.hsn||'',
+    irn:meta.irn||'',
+    eway:meta.eway||'',
+    acct:bankLine?String(bankLine.c):'',
+    dr:drL?String(drL.c):'',
+    cr:crL?String(crL.c):'',
+    rev:e.autoRev||'',
+    att:e.att||'',
+    narr:e.narr||'',
+    cat:expCatLabel,
+    payAcct:e.src==='expense'?(isBill?'':(crL?String(crL.c):'')):''
+  };
+}
+function editEntryGo(id){
+  const e=(B.d().entries||[]).find(x=>x.id===id);
+  if(!e){notify('Entry not found');return}
+  if(e.revBy||e.revOf){notify('Reversed entries and reversals cannot be edited');return}
+  if(e.src==='expense'){
+    go('exp',{editId:e.id});
+  }else if(e.type==='JOURNAL'){
+    ui.vouTab='journals';
+    ui.vjSelectedId=e.id;
+    go('vou',{editId:e.id,type:'JOURNAL'});
+  }else{
+    ui.vouTab='vouchers';
+    ui.vjSelectedId=e.id;
+    go('vou',{editId:e.id,type:e.type});
+  }
+  try{window.scrollTo({top:0,behavior:'smooth'})}catch{}
+}
+
 function pgVou(){
   const d=B.d(),w=B.can('write'),st=d.set.state,rates=(d.set.gstRates||[0,5,18,40]).map(r=>[r,r+'%']),tdsMap=d.set.tdsCfg||{};
   const arg=ui.arg&&typeof ui.arg==='object'?ui.arg:{};
   const dr=arg.draftId?(d.drafts||[]).find(x=>x.id===arg.draftId):null;
-  if(dr){
+  const editEntry=arg.editId?(d.entries||[]).find(x=>x.id===arg.editId&&!x.revBy&&!x.revOf):null;
+  const editForm=editEntry?entryToFormData(editEntry):null;
+  if(editEntry){
+    ui.vouTab=editEntry.type==='JOURNAL'?'journals':'vouchers';
+  }else if(dr){
     ui.vouTab=dr.type==='JOURNAL'?'journals':'vouchers';
   }else if(arg.type==='JOURNAL'){
     ui.vouTab='journals';
@@ -1970,7 +2617,7 @@ function pgVou(){
   }
   const tab=ui.vouTab==='journals'?'journals':'vouchers';
   const voucherTypes=Object.entries(VT).filter(([k])=>k!=='JOURNAL');
-  const rawVt=(dr&&dr.type)||arg.type||'SALES';
+  const rawVt=(editForm&&editForm.type)||(dr&&dr.type)||arg.type||'SALES';
   const vtVal=rawVt==='JOURNAL'?'SALES':rawVt;
   const allEntries=d.entries||[];
   const voucherEntries=[...allEntries].filter(e=>e.type!=='JOURNAL').reverse();
@@ -1997,9 +2644,14 @@ function pgVou(){
   const currentList=tab==='journals'?journalEntries:voucherEntries;
   const selectedEntry=currentList.find(e=>e.id===ui.vjSelectedId)||currentList[0]||null;
   const drForm=dr&&((tab==='journals'&&dr.type==='JOURNAL')||(tab==='vouchers'&&dr.type!=='JOURNAL'))?dr:null;
-  const amtNum=drForm?Number(String(drForm.amt||'').replace(/,/g,'')):0;
-  const bankAccts=d.acc.filter(a=>a.on&&a.type==='A'&&a.code!=='1100');
-  const bankOpts=bankAccts.length?opts(bankAccts.map(a=>[a.code,a.code+' '+a.name]),(drForm&&drForm.acct)||''):accOpts((drForm&&drForm.acct)||'',a=>a.type=='A');
+  const activeEdit=editForm&&((tab==='journals'&&editForm.type==='JOURNAL')||(tab==='vouchers'&&editForm.type!=='JOURNAL'))?editForm:null;
+  const formObj=activeEdit||drForm;
+  const isEditing=!!activeEdit;
+  const amtNum=formObj?Number(String(formObj.amt||'').replace(/,/g,'')):0;
+  const bankAccts=getCashBankAccts(d.acc);
+  const rawBankSel=String((formObj&&formObj.acct)||'').trim();
+  const bankSel=bankAccts.some(a=>String(a.code||'').trim()===rawBankSel)?rawBankSel:(bankAccts[0]?String(bankAccts[0].code):'');
+  const bankOpts=bankAccts.length?opts(bankAccts.map(a=>[a.code,a.code+' '+a.name]),bankSel):`<option value="">Default Bank Account (1010)</option>`;
 
   const tabsHtml=`<div class="vj-tabs" role="tablist" aria-label="Vouchers and journals sections">
     <button type="button" role="tab" aria-selected="${tab==='vouchers'}" class="vj-tab ${tab==='vouchers'?'active':''}" onclick="setVjTab('vouchers')">
@@ -2026,39 +2678,42 @@ function pgVou(){
     <div class="card vj-stat"><span class="m">Journal drafts</span><strong>${journalDrafts.length}</strong><small class="m">${journalDrafts.length?'Ready to edit or post':'No pending drafts'}</small></div>
   </div>`;
 
-  const actionButtons=(e,isSel)=>`${`<button type="button" class="${isSel?'s':'o s'}" data-id="${esc(e.id)}" onclick="selectVjEntry(this.dataset.id)">${isSel?'Viewing D/C':'D/C details'}</button>`} ${storedFileActionBtn(e.att,e.no+' attachment',w?{kind:'entry',id:e.id,label:'attachment from '+e.no}:null)} ${w&&!e.revBy&&!e.revOf?`<button type="button" class="o s" data-id="${esc(e.id)}" data-no="${esc(e.no)}" onclick="const id=this.dataset.id;askConfirm('Reverse '+this.dataset.no+'?',async()=>{await B.reverse(id);render()})">Reverse</button>`:''}`;
+  const actionButtons=(e,isSel)=>`${`<button type="button" class="${isSel?'s':'o s'}" data-id="${esc(e.id)}" onclick="selectVjEntry(this.dataset.id)">${isSel?'Viewing D/C':'D/C details'}</button>`} ${storedFileActionBtn(e.att,e.no+' attachment',w?{kind:'entry',id:e.id,label:'attachment from '+e.no}:null)} ${w&&!e.revBy&&!e.revOf?`<button type="button" class="o s" data-id="${esc(e.id)}" onclick="editEntryGo(this.dataset.id)">Edit</button> <button type="button" class="o s" data-id="${esc(e.id)}" data-no="${esc(e.no)}" onclick="const id=this.dataset.id;askConfirm('Reverse '+this.dataset.no+'?',async()=>{await B.reverse(id);render()})">Reverse</button>`:''}`;
 
   const vouchersPanel=`
     ${voucherSummary}
-    ${w?`<div class="card"><h3>${drForm?'Edit draft voucher':'Record voucher'}</h3><div class="vj-form-grid">
+    ${w?`<div class="card"><div class="row" style="justify-content:space-between;align-items:center;margin:0 0 12px"><h3 style="margin:0">${isEditing?'Edit posted voucher '+esc(activeEdit.no):(drForm?'Edit draft voucher':'Record voucher')}</h3>${isEditing?'<span class="acct-badge acct-badge-info">Editing '+esc(activeEdit.no)+'</span>':''}</div><div class="vj-form-grid">
       <label><span>Voucher type</span><select id="vt" onchange="vt();updateVouPreview()">${opts(voucherTypes,vtVal)}</select></label>
-      <label><span>Date</span><input id="vd" type="date" value="${esc((drForm&&drForm.date)||today())}"></label>
-      <label><span id="va-lbl">Amount (₹, taxable value)</span><input id="va" inputmode="decimal" placeholder="0.00" value="${esc(drForm?.amt||'')}" oninput="updateAmtWords(this,'vw');updateVouPreview()"><small id="vw" class="vj-hint m">${amtNum>0?words(Math.round(amtNum*100)):''}</small></label>
+      <label><span>Date</span><input id="vd" type="date" value="${esc((formObj&&formObj.date)||today())}"></label>
+      <label><span id="va-lbl">Amount (₹, taxable value)</span><input id="va" inputmode="decimal" placeholder="0.00" value="${esc(formObj?.amt||'')}" oninput="updateAmtWords(this,'vw');updateVouPreview()"><small id="vw" class="vj-hint m">${amtNum>0?words(Math.round(amtNum*100)):''}</small></label>
 
-      <label class="g1 g2"><span>Party name</span><input id="vp" value="${esc(drForm?.party||'')}" placeholder="Customer or vendor name"></label>
-      <label class="g1"><span>Party GSTIN</span><input id="vg" maxlength="15" value="${esc(drForm?.gstin||'')}" placeholder="15-character GSTIN" oninput="syncGstinState(this)"></label>
-      <label class="g1"><span>Place of supply</span><select id="vs" onchange="updateVouPreview()">${opts(STATES.map(s=>[s[0],s[0]+' '+s[1]]),(drForm&&drForm.pos)||st)}</select></label>
+      <label class="g1 g2"><span>Party name</span><input id="vp" value="${esc(formObj?.party||'')}" placeholder="Customer or vendor name"></label>
+      <label class="g1"><span>Party GSTIN</span><input id="vg" maxlength="15" value="${esc(formObj?.gstin||'')}" placeholder="15-character GSTIN" oninput="syncGstinState(this)"></label>
+      <label class="g1"><span>Place of supply</span><select id="vs" onchange="updateVouPreview()">${opts(STATES.map(s=>[s[0],s[0]+' '+s[1]]),(formObj&&formObj.pos)||st)}</select></label>
 
-      <label class="g1"><span>GST rate</span><select id="vr" onchange="updateVouPreview()">${opts(rates,drForm?.rate??18)}</select></label>
-      <label class="g1"><span>Invoice no.</span><input id="vin" value="${esc(drForm?.inv||'')}" placeholder="Invoice / bill reference"></label>
-      <label class="g1"><span>Due date</span><input id="vdue" type="date" value="${esc(drForm?.due||'')}"></label>
+      <label class="g1"><span>GST rate</span><select id="vr" onchange="updateVouPreview()">${opts(rates,formObj?.rate??18)}</select></label>
+      <label class="g1"><span>Invoice no.</span><input id="vin" value="${esc(formObj?.inv||'')}" placeholder="Invoice / bill reference"></label>
+      <label class="g1"><span>Due date</span><input id="vdue" type="date" value="${esc(formObj?.due||'')}"></label>
 
-      <label class="g1 g-pur"><span>TDS section (purchase)</span><select id="vtd" onchange="updateVouPreview()">${opts([['','None'],...Object.entries(tdsMap).map(([k,x])=>[k,k+' '+x[0]+' '+x[1]+'%'])],drForm?.tds||'')}</select></label>
-      <label class="g1"><span>HSN / SAC (optional)</span><input id="vhsn" value="${esc(drForm?.hsn||'')}" placeholder="e.g. 8419"></label>
-      <label class="g1"><span>e-Invoice IRN (optional)</span><input id="virn" value="${esc(drForm?.irn||'')}" placeholder="IRN reference"></label>
-      <label class="g1"><span>e-Way Bill (optional)</span><input id="veway" value="${esc(drForm?.eway||'')}" placeholder="e-Way bill no."></label>
+      <label class="g1 g-pur"><span>TDS section (purchase)</span><select id="vtd" onchange="updateVouPreview()">${opts([['','None'],...Object.entries(tdsMap).map(([k,x])=>[k,k+' '+x[0]+' '+x[1]+'%'])],formObj?.tds||'')}</select></label>
+      <label class="g1"><span>HSN / SAC (optional)</span><input id="vhsn" value="${esc(formObj?.hsn||'')}" placeholder="e.g. 8419"></label>
+      <label class="g1"><span>e-Invoice IRN (optional)</span><input id="virn" value="${esc(formObj?.irn||'')}" placeholder="IRN reference"></label>
+      <label class="g1"><span>e-Way Bill (optional)</span><input id="veway" value="${esc(formObj?.eway||'')}" placeholder="e-Way bill no."></label>
 
       <label class="g2"><span>Bank / cash account</span><select id="vb">${bankOpts}</select></label>
-      <label class="g3"><span>Debit account</span><select id="vdr">${accOpts((drForm&&drForm.dr)||'')}</select></label>
-      <label class="g3"><span>Credit account</span><select id="vcr">${accOpts((drForm&&drForm.cr)||'')}</select></label>
+      <label class="g3"><span>Debit account</span><select id="vdr">${accOpts((formObj&&formObj.dr)||'')}</select></label>
+      <label class="g3"><span>Credit account</span><select id="vcr">${accOpts((formObj&&formObj.cr)||'')}</select></label>
 
-      <div class="vj-field span-2"><span>Attachment / ref note</span>${attUploadFieldHtml(drForm,'vouchers','vatt')}</div>
-      <label class="span-3"><span>Narration</span><input id="vn" value="${esc(drForm?.narr||'')}" placeholder="Brief description of this voucher"></label>
+      <div class="vj-field span-2"><span>Attachment / ref note</span>${attUploadFieldHtml(formObj,'vouchers','vatt')}</div>
+      <label class="span-3"><span>Narration</span><input id="vn" value="${esc(formObj?.narr||'')}" placeholder="Brief description of this voucher"></label>
     </div>
     <div id="vou-live-preview" class="vj-preview" hidden></div>
     <div class="row" style="margin-top:16px">
-      <button type="button" data-draft="${esc(drForm?.id||'')}" onclick="const did=this.dataset.draft;if(ui.uploadingFiles>0){notify('Please wait for the file upload to finish.');return}act(async()=>{const created=await B.voucher({type:v('vt'),date:v('vd'),party:v('vp'),gstin:v('vg').toUpperCase(),pos:v('vs'),amt:v('va'),rate:+v('vr'),acct:v('vb'),dr:v('vdr'),cr:v('vcr'),narr:v('vn'),due:v('vdue'),inv:v('vin'),tds:v('vt')==='PURCHASE'?v('vtd'):'',hsn:v('vhsn'),irn:v('virn'),eway:v('veway'),att:v('vatt')});if(did)await SD().deleteDraft(B.ownerId(),did).catch(()=>{});D_removeDraftLocal(did);ui.arg=null;ui.vjSelectedId=created&&created.id||'';notify('Voucher posted',1)})">Post voucher</button>
-      <button type="button" class="o" data-draft="${esc(drForm?.id||'')}" onclick="const did=this.dataset.draft;if(ui.uploadingFiles>0){notify('Please wait for the file upload to finish.');return}act(async()=>{const p={kind:'VOUCHER',type:v('vt'),date:v('vd'),party:v('vp'),gstin:v('vg').toUpperCase(),pos:v('vs'),amt:v('va'),rate:+v('vr'),acct:v('vb'),dr:v('vdr'),cr:v('vcr'),narr:v('vn'),due:v('vdue'),inv:v('vin'),tds:v('vt')==='PURCHASE'?v('vtd'):'',hsn:v('vhsn'),irn:v('virn'),eway:v('veway'),att:v('vatt')};if(did)p.id=did;await B.saveDraft(p);ui.arg=null;notify('Saved to drafts',1)})">Save as draft</button>
+      ${isEditing
+        ?`<button type="button" data-edit="${esc(activeEdit.editId)}" data-no="${esc(activeEdit.no)}" onclick="const eid=this.dataset.edit,eno=this.dataset.no;if(ui.uploadingFiles>0){notify('Please wait for the file upload to finish.');return}act(async()=>{const updated=await B.voucher({editId:eid,type:v('vt'),date:v('vd'),party:v('vp'),gstin:v('vg').toUpperCase(),pos:v('vs'),amt:v('va'),rate:+v('vr'),acct:v('vb'),dr:v('vdr'),cr:v('vcr'),narr:v('vn'),due:v('vdue'),inv:v('vin'),tds:v('vt')==='PURCHASE'?v('vtd'):'',hsn:v('vhsn'),irn:v('virn'),eway:v('veway'),att:v('vatt')});ui.arg=null;ui.vjSelectedId=updated&&updated.id||eid;notify('Updated '+eno,1)})">Update voucher</button>
+          <button type="button" class="o" onclick="ui.arg=null;render()">Cancel edit</button>`
+        :`<button type="button" data-draft="${esc(drForm?.id||'')}" onclick="const did=this.dataset.draft;if(ui.uploadingFiles>0){notify('Please wait for the file upload to finish.');return}act(async()=>{const created=await B.voucher({type:v('vt'),date:v('vd'),party:v('vp'),gstin:v('vg').toUpperCase(),pos:v('vs'),amt:v('va'),rate:+v('vr'),acct:v('vb'),dr:v('vdr'),cr:v('vcr'),narr:v('vn'),due:v('vdue'),inv:v('vin'),tds:v('vt')==='PURCHASE'?v('vtd'):'',hsn:v('vhsn'),irn:v('virn'),eway:v('veway'),att:v('vatt')});if(did)await SD().deleteDraft(B.ownerId(),did).catch(()=>{});D_removeDraftLocal(did);ui.arg=null;ui.vjSelectedId=created&&created.id||'';notify('Voucher posted',1)})">Post voucher</button>
+          <button type="button" class="o" data-draft="${esc(drForm?.id||'')}" onclick="const did=this.dataset.draft;if(ui.uploadingFiles>0){notify('Please wait for the file upload to finish.');return}act(async()=>{const p={kind:'VOUCHER',type:v('vt'),date:v('vd'),party:v('vp'),gstin:v('vg').toUpperCase(),pos:v('vs'),amt:v('va'),rate:+v('vr'),acct:v('vb'),dr:v('vdr'),cr:v('vcr'),narr:v('vn'),due:v('vdue'),inv:v('vin'),tds:v('vt')==='PURCHASE'?v('vtd'):'',hsn:v('vhsn'),irn:v('virn'),eway:v('veway'),att:v('vatt')};if(did)p.id=did;await B.saveDraft(p);ui.arg=null;notify('Saved to drafts',1)})">Save as draft</button>`}
     </div></div>`:'<div class="card m">Your role has read-only access.</div>'}
     <div class="card">
       <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px">
@@ -2070,19 +2725,22 @@ function pgVou(){
 
   const journalsPanel=`
     ${journalSummary}
-    ${w?`<div class="card"><h3>${drForm?'Edit draft journal':'Record journal entry'}</h3><div class="vj-form-grid">
-      <label><span>Date</span><input id="vd" type="date" value="${esc((drForm&&drForm.date)||today())}"></label>
-      <label><span>Debit account</span><select id="vdr" onchange="updateJrPreview()">${accOpts((drForm&&drForm.dr)||'')}</select></label>
-      <label><span>Credit account</span><select id="vcr" onchange="updateJrPreview()">${accOpts((drForm&&drForm.cr)||'')}</select></label>
-      <label><span>Amount (₹)</span><input id="va" inputmode="decimal" placeholder="0.00" value="${esc(drForm?.amt||'')}" oninput="updateAmtWords(this,'vw');updateJrPreview()"><small id="vw" class="vj-hint m">${amtNum>0?words(Math.round(amtNum*100)):''}</small></label>
-      <label><span>Auto-reverse on (optional)</span><input id="vrv" type="date" value="${esc(drForm?.rev||'')}"></label>
-      <div class="vj-field"><span>Attachment / ref note</span>${attUploadFieldHtml(drForm,'vouchers','vatt')}</div>
-      <label class="span-3"><span>Narration</span><input id="vn" value="${esc(drForm?.narr||'')}" placeholder="Adjustment, accrual, or transfer note"></label>
+    ${w?`<div class="card"><div class="row" style="justify-content:space-between;align-items:center;margin:0 0 12px"><h3 style="margin:0">${isEditing?'Edit posted journal '+esc(activeEdit.no):(drForm?'Edit draft journal':'Record journal entry')}</h3>${isEditing?'<span class="acct-badge acct-badge-info">Editing '+esc(activeEdit.no)+'</span>':''}</div><div class="vj-form-grid">
+      <label><span>Date</span><input id="vd" type="date" value="${esc((formObj&&formObj.date)||today())}"></label>
+      <label><span>Debit account</span><select id="vdr" onchange="updateJrPreview()">${accOpts((formObj&&formObj.dr)||'')}</select></label>
+      <label><span>Credit account</span><select id="vcr" onchange="updateJrPreview()">${accOpts((formObj&&formObj.cr)||'')}</select></label>
+      <label><span>Amount (₹)</span><input id="va" inputmode="decimal" placeholder="0.00" value="${esc(formObj?.amt||'')}" oninput="updateAmtWords(this,'vw');updateJrPreview()"><small id="vw" class="vj-hint m">${amtNum>0?words(Math.round(amtNum*100)):''}</small></label>
+      <label><span>Auto-reverse on (optional)</span><input id="vrv" type="date" value="${esc(formObj?.rev||'')}"></label>
+      <div class="vj-field"><span>Attachment / ref note</span>${attUploadFieldHtml(formObj,'vouchers','vatt')}</div>
+      <label class="span-3"><span>Narration</span><input id="vn" value="${esc(formObj?.narr||'')}" placeholder="Adjustment, accrual, or transfer note"></label>
     </div>
     <div id="jr-live-preview" class="vj-preview"></div>
     <div class="row" style="margin-top:16px">
-      <button type="button" data-draft="${esc(drForm?.id||'')}" onclick="const did=this.dataset.draft;if(ui.uploadingFiles>0){notify('Please wait for the file upload to finish.');return}act(async()=>{const created=await B.voucher({type:'JOURNAL',date:v('vd'),dr:v('vdr'),cr:v('vcr'),amt:v('va'),narr:v('vn'),rev:v('vrv'),att:v('vatt')});if(did)await SD().deleteDraft(B.ownerId(),did).catch(()=>{});D_removeDraftLocal(did);ui.arg=null;ui.vouTab='journals';ui.vjSelectedId=created&&created.id||'';notify('Journal posted',1)})">Post journal</button>
-      <button type="button" class="o" data-draft="${esc(drForm?.id||'')}" onclick="const did=this.dataset.draft;if(ui.uploadingFiles>0){notify('Please wait for the file upload to finish.');return}act(async()=>{const p={kind:'VOUCHER',type:'JOURNAL',date:v('vd'),dr:v('vdr'),cr:v('vcr'),amt:v('va'),narr:v('vn'),rev:v('vrv'),att:v('vatt')};if(did)p.id=did;await B.saveDraft(p);ui.arg=null;ui.vouTab='journals';notify('Saved to drafts',1)})">Save as draft</button>
+      ${isEditing
+        ?`<button type="button" data-edit="${esc(activeEdit.editId)}" data-no="${esc(activeEdit.no)}" onclick="const eid=this.dataset.edit,eno=this.dataset.no;if(ui.uploadingFiles>0){notify('Please wait for the file upload to finish.');return}act(async()=>{const updated=await B.voucher({editId:eid,type:'JOURNAL',date:v('vd'),dr:v('vdr'),cr:v('vcr'),amt:v('va'),narr:v('vn'),rev:v('vrv'),att:v('vatt')});ui.arg=null;ui.vouTab='journals';ui.vjSelectedId=updated&&updated.id||eid;notify('Updated '+eno,1)})">Update journal</button>
+          <button type="button" class="o" onclick="ui.arg=null;render()">Cancel edit</button>`
+        :`<button type="button" data-draft="${esc(drForm?.id||'')}" onclick="const did=this.dataset.draft;if(ui.uploadingFiles>0){notify('Please wait for the file upload to finish.');return}act(async()=>{const created=await B.voucher({type:'JOURNAL',date:v('vd'),dr:v('vdr'),cr:v('vcr'),amt:v('va'),narr:v('vn'),rev:v('vrv'),att:v('vatt')});if(did)await SD().deleteDraft(B.ownerId(),did).catch(()=>{});D_removeDraftLocal(did);ui.arg=null;ui.vouTab='journals';ui.vjSelectedId=created&&created.id||'';notify('Journal posted',1)})">Post journal</button>
+          <button type="button" class="o" data-draft="${esc(drForm?.id||'')}" onclick="const did=this.dataset.draft;if(ui.uploadingFiles>0){notify('Please wait for the file upload to finish.');return}act(async()=>{const p={kind:'VOUCHER',type:'JOURNAL',date:v('vd'),dr:v('vdr'),cr:v('vcr'),amt:v('va'),narr:v('vn'),rev:v('vrv'),att:v('vatt')};if(did)p.id=did;await B.saveDraft(p);ui.arg=null;ui.vouTab='journals';notify('Saved to drafts',1)})">Save as draft</button>`}
     </div></div>`:'<div class="card m">Your role has read-only access.</div>'}
     ${recCard()}
     <div class="card">
@@ -2196,15 +2854,55 @@ async function resolveExpCat(){
   throw Error('Choose an active Expense account from Chart of accounts.');
 }
 
+function renderEcDropdownHtml(query){
+  const q=String(query||'').trim().toLowerCase();
+  const cur=String(v('ec-label')||'').trim().toLowerCase();
+  const all=getActiveExpAccts();
+  const list=q?all.filter(a=>String(a.code).toLowerCase().includes(q)||String(a.name||'').toLowerCase().includes(q)):all;
+  if(!all.length){
+    return`<div class="ec-dd-empty m">No active Expense accounts in Chart of accounts yet. Type a category name above to add one automatically when posting.</div>`;
+  }
+  if(!list.length){
+    return`<div class="ec-dd-empty m">No matching account in Chart of accounts. Keep typing to create &ldquo;${esc(query)}&rdquo; on post.</div>`;
+  }
+  return list.map(a=>{
+    const sel=cur&&(cur===String(a.name||'').trim().toLowerCase()||cur===String(a.code).toLowerCase());
+    return`<button type="button" class="ec-dd-item${sel?' is-selected':''}" data-name="${esc(a.name)}" onmousedown="event.preventDefault();pickEcOption(this.dataset.name)"><span class="ec-dd-code mono">${esc(a.code)}</span><span class="ec-dd-name">${esc(a.name)}</span></button>`;
+  }).join('');
+}
+function showEcDropdown(){
+  const box=document.getElementById('ec-dropdown');
+  if(!box)return;
+  box.innerHTML=renderEcDropdownHtml('');
+  box.hidden=false;
+}
+function filterEcDropdown(q){
+  const box=document.getElementById('ec-dropdown');
+  if(!box)return;
+  box.innerHTML=renderEcDropdownHtml(q);
+  box.hidden=false;
+}
+function hideEcDropdownSoon(){
+  setTimeout(()=>{const box=document.getElementById('ec-dropdown');if(box)box.hidden=true;},120);
+}
+function pickEcOption(name){
+  const inp=document.getElementById('ec-label');
+  const box=document.getElementById('ec-dropdown');
+  if(inp)inp.value=String(name||'');
+  if(box)box.hidden=true;
+}
+
 function pgExp(){
   const d=B.d(),w=B.can('write'),st=d.set.state,rates=(d.set.gstRates||[0,5,18,40]).map(r=>[r,r+'%']);
   const arg=ui.arg&&typeof ui.arg==='object'?ui.arg:{};
   const dr=arg.draftId?(d.drafts||[]).find(x=>x.id===arg.draftId):null;
+  const editEntry=arg.editId?(d.entries||[]).find(x=>x.id===arg.editId&&x.src==='expense'&&!x.revBy&&!x.revOf):null;
+  const formObj=editEntry?entryToFormData(editEntry):dr;
+  const isEditing=!!editEntry;
   const exEntries=d.entries.filter(e=>e.src==='expense').reverse();
   const expAccts=getActiveExpAccts();
-  const drAcct=dr?.cat?expAccts.find(a=>String(a.code)===String(dr.cat)):null;
-  const selExpCat=drAcct?String(drAcct.code):(dr?.cat&&!expAccts.length?'':(dr?.cat||''));
-  const selExpLabel=drAcct?(drAcct.code+' '+drAcct.name):(dr?.cat||'');
+  const drAcct=formObj?.cat?expAccts.find(a=>String(a.code)===String(formObj.cat)||String(a.name||'').trim().toLowerCase()===String(formObj.cat).trim().toLowerCase()):null;
+  const selExpLabel=drAcct?drAcct.name:(formObj?.cat||'');
   const payOpts=[['','Vendor Bill (Credit / Trade Payables)'],...d.acc.filter(a=>a.on&&a.type==='A').map(a=>[a.code,'Paid now via '+a.code+' '+a.name])];
   return`
     <div class="top">
@@ -2214,29 +2912,32 @@ function pgExp(){
       </div>
       ${sheetActionHtml(w)}
     </div>
-    ${w?`<div class="card"><h3>${dr?'Edit expense draft':'Record expense or vendor bill'}</h3><div class="vj-form-grid">
-      <label class="vj-field"><span>Date</span><input id="ed" type="date" value="${esc(dr?.date||today())}"></label>
-      <label class="vj-field"><span>Expense category</span><input id="ec" type="hidden" value="${esc(selExpCat)}"><input id="ec-label" type="text" class="ec-picker-input" value="${esc(selExpLabel)}" placeholder="Click to choose from Chart of accounts" autocomplete="off" onclick="openExpCatPicker()" oninput="syncExpCatInput(this.value)" onkeydown="if(event.key==='ArrowDown'){event.preventDefault();openExpCatPicker()}"></label>
-      <label class="vj-field"><span>Settlement mode</span><select id="epay">${opts(payOpts,dr?.payAcct||'')}</select></label>
-      <label class="vj-field"><span>Vendor name</span><input id="ep" value="${esc(dr?.party||'')}"></label>
-      <label class="vj-field"><span>Vendor GSTIN</span><input id="eg" value="${esc(dr?.gstin||'')}" maxlength="15" placeholder="15-character GSTIN" oninput="const up=this.value.toUpperCase().replace(/[^0-9A-Z]/g,'').slice(0,15);if(this.value!==up)this.value=up;const es=document.getElementById('es');if(es&&up.length>=2&&STATES.some(s=>s[0]===up.slice(0,2)))es.value=up.slice(0,2)"></label>
-      <label class="vj-field"><span>Place of supply</span><select id="es">${opts(STATES.map(s=>[s[0],s[0]+' '+s[1]]),dr?.pos||st)}</select></label>
-      <label class="vj-field"><span>Bill / Invoice no.</span><input id="einv" value="${esc(dr?.inv||'')}"></label>
-      <label class="vj-field"><span>Due date (for bills)</span><input id="edue" type="date" value="${esc(dr?.due||'')}"></label>
-      <label class="vj-field"><span>Taxable amount (₹)</span><input id="ea" inputmode="decimal" value="${esc(dr?.amt||'')}" placeholder="0.00" oninput="updateAmtWords(this,'ew')"><small id="ew" class="vj-hint m">${dr&&Number(String(dr.amt||'').replace(/,/g,''))>0?words(Math.round(Number(String(dr.amt||'').replace(/,/g,''))*100)):''}</small></label>
-      <label class="vj-field"><span>GST rate</span><select id="er">${opts(rates,dr?.rate??18)}</select></label>
-      <div class="vj-field span-2"><span>Receipt / bill attachment</span>${attUploadFieldHtml(dr,'expenses','eatt')}</div>
-      <label class="vj-field span-3"><span>Narration</span><input id="en" value="${esc(dr?.narr||'')}" placeholder="Optional expense notes"></label>
+    ${w?`<div class="card"><div class="row" style="justify-content:space-between;align-items:center;margin:0 0 12px"><h3 style="margin:0">${isEditing?'Edit posted expense '+esc(formObj.no):(dr?'Edit expense draft':'Record expense or vendor bill')}</h3>${isEditing?'<span class="acct-badge acct-badge-info">Editing '+esc(formObj.no)+'</span>':''}</div><div class="vj-form-grid">
+      <label class="vj-field"><span>Date</span><input id="ed" type="date" value="${esc(formObj?.date||today())}"></label>
+      <label class="vj-field ec-combo"><span>Expense category</span><input id="ec-label" type="text" value="${esc(selExpLabel)}" placeholder="Select or type (e.g. Rent)" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="ec-dropdown" onfocus="showEcDropdown()" onclick="showEcDropdown()" oninput="filterEcDropdown(this.value)" onblur="hideEcDropdownSoon()" onkeydown="if(event.key==='Escape'){const b=document.getElementById('ec-dropdown');if(b)b.hidden=true;}"><div id="ec-dropdown" class="ec-dropdown" role="listbox" hidden></div></label>
+      <label class="vj-field"><span>Settlement mode</span><select id="epay">${opts(payOpts,formObj?.payAcct||'')}</select></label>
+      <label class="vj-field"><span>Vendor name</span><input id="ep" value="${esc(formObj?.party||'')}"></label>
+      <label class="vj-field"><span>Vendor GSTIN</span><input id="eg" value="${esc(formObj?.gstin||'')}" maxlength="15" placeholder="15-character GSTIN" oninput="const up=this.value.toUpperCase().replace(/[^0-9A-Z]/g,'').slice(0,15);if(this.value!==up)this.value=up;const es=document.getElementById('es');if(es&&up.length>=2&&STATES.some(s=>s[0]===up.slice(0,2)))es.value=up.slice(0,2)"></label>
+      <label class="vj-field"><span>Place of supply</span><select id="es">${opts(STATES.map(s=>[s[0],s[0]+' '+s[1]]),formObj?.pos||st)}</select></label>
+      <label class="vj-field"><span>Bill / Invoice no.</span><input id="einv" value="${esc(formObj?.inv||'')}"></label>
+      <label class="vj-field"><span>Due date (for bills)</span><input id="edue" type="date" value="${esc(formObj?.due||'')}"></label>
+      <label class="vj-field"><span>Taxable amount (₹)</span><input id="ea" inputmode="decimal" value="${esc(formObj?.amt||'')}" placeholder="0.00" oninput="updateAmtWords(this,'ew')"><small id="ew" class="vj-hint m">${formObj&&Number(String(formObj.amt||'').replace(/,/g,''))>0?words(Math.round(Number(String(formObj.amt||'').replace(/,/g,''))*100)):''}</small></label>
+      <label class="vj-field"><span>GST rate</span><select id="er">${opts(rates,formObj?.rate??18)}</select></label>
+      <div class="vj-field span-2"><span>Receipt / bill attachment</span>${attUploadFieldHtml(formObj,'expenses','eatt')}</div>
+      <label class="vj-field span-3"><span>Narration</span><input id="en" value="${esc(formObj?.narr||'')}" placeholder="Optional expense notes"></label>
     </div>
     <div class="row" style="margin-top:14px">
-      <button type="button" data-draft="${esc(dr?.id||'')}" onclick="if(ui.uploadingFiles>0){notify('Please wait for the file upload to finish.');return}const did=this.dataset.draft;act(async()=>{const cat=await resolveExpCat();await B.expense({date:v('ed'),cat,payAcct:v('epay'),party:v('ep'),gstin:v('eg').toUpperCase(),pos:v('es'),inv:v('einv'),due:v('edue'),amt:v('ea'),rate:+v('er'),att:v('eatt'),narr:v('en')});if(did)await SD().deleteDraft(B.ownerId(),did).catch(()=>{});D_removeDraftLocal(did);ui.arg=null;notify('Expense posted',1)})">Post expense</button>
-      <button type="button" class="o" data-draft="${esc(dr?.id||'')}" onclick="if(ui.uploadingFiles>0){notify('Please wait for the file upload to finish.');return}const did=this.dataset.draft;act(async()=>{const cat=await resolveExpCat();const p={kind:'EXPENSE',date:v('ed'),cat,payAcct:v('epay'),party:v('ep'),gstin:v('eg').toUpperCase(),pos:v('es'),inv:v('einv'),due:v('edue'),amt:v('ea'),rate:+v('er'),att:v('eatt'),narr:v('en')};if(did)p.id=did;await B.saveDraft(p);ui.arg=null;notify('Expense saved to drafts',1)})">Save as draft</button>
+      ${isEditing
+        ?`<button type="button" data-edit="${esc(formObj.editId)}" data-no="${esc(formObj.no)}" onclick="if(ui.uploadingFiles>0){notify('Please wait for the file upload to finish.');return}const eid=this.dataset.edit,eno=this.dataset.no;act(async()=>{const cat=String(v('ec-label')||'').trim();if(!cat)throw Error('Enter an expense category (e.g. Rent).');await B.expense({editId:eid,date:v('ed'),cat,payAcct:v('epay'),party:v('ep'),gstin:v('eg').toUpperCase(),pos:v('es'),inv:v('einv'),due:v('edue'),amt:v('ea'),rate:+v('er'),att:v('eatt'),narr:v('en')});ui.arg=null;notify('Updated '+eno,1)})">Update expense</button>
+          <button type="button" class="o" onclick="ui.arg=null;render()">Cancel edit</button>`
+        :`<button type="button" data-draft="${esc(dr?.id||'')}" onclick="if(ui.uploadingFiles>0){notify('Please wait for the file upload to finish.');return}const did=this.dataset.draft;act(async()=>{const cat=String(v('ec-label')||'').trim();if(!cat)throw Error('Enter an expense category (e.g. Rent).');await B.expense({date:v('ed'),cat,payAcct:v('epay'),party:v('ep'),gstin:v('eg').toUpperCase(),pos:v('es'),inv:v('einv'),due:v('edue'),amt:v('ea'),rate:+v('er'),att:v('eatt'),narr:v('en')});if(did)await SD().deleteDraft(B.ownerId(),did).catch(()=>{});D_removeDraftLocal(did);ui.arg=null;notify('Expense posted',1)})">Post expense</button>
+          <button type="button" class="o" data-draft="${esc(dr?.id||'')}" onclick="if(ui.uploadingFiles>0){notify('Please wait for the file upload to finish.');return}const did=this.dataset.draft;act(async()=>{const cat=String(v('ec-label')||'').trim();if(!cat)throw Error('Enter an expense category (e.g. Rent).');const p={kind:'EXPENSE',date:v('ed'),cat,payAcct:v('epay'),party:v('ep'),gstin:v('eg').toUpperCase(),pos:v('es'),inv:v('einv'),due:v('edue'),amt:v('ea'),rate:+v('er'),att:v('eatt'),narr:v('en')};if(did)p.id=did;await B.saveDraft(p);ui.arg=null;notify('Expense saved to drafts',1)})">Save as draft</button>`}
     </div></div>`:''}
     <div class="card">
       <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px">
         <h3 style="margin:0">Posted expenses &amp; bills</h3>
       </div>
-      ${tbl('expenses',['No.','Date','Vendor','Category','Narration','Amount','Status','Actions'],exEntries.map(e=>[e.no,fd(e.date),e.party||'Direct',acctName((e.meta&&e.meta.expCat)||''),e.narr||'',Pp(e.total),e.revBy?'Reversed':'Posted',{html:`${storedFileActionBtn(e.att,e.no+' receipt',w?{kind:'entry',id:e.id,label:'receipt from '+e.no}:null)} ${w&&!e.revBy&&!e.revOf?`<button type="button" class="o s" data-id="${esc(e.id)}" data-no="${esc(e.no)}" onclick="const id=this.dataset.id;askConfirm('Reverse '+this.dataset.no+'?',async()=>{await B.reverse(id);render()})">Reverse</button>`:''}`}]),[5])}
+      ${tbl('expenses',['No.','Date','Vendor','Category','Narration','Amount','Status','Actions'],exEntries.map(e=>[e.no,fd(e.date),e.party||'Direct',(e.meta&&e.meta.expCatLabel)||acctName((e.meta&&e.meta.expCat)||''),e.narr||'',Pp(e.total),e.revBy?'Reversed':'Posted',{html:`${storedFileActionBtn(e.att,e.no+' receipt',w?{kind:'entry',id:e.id,label:'receipt from '+e.no}:null)} ${w&&!e.revBy&&!e.revOf?`<button type="button" class="o s" data-id="${esc(e.id)}" onclick="editEntryGo(this.dataset.id)">Edit</button> <button type="button" class="o s" data-id="${esc(e.id)}" data-no="${esc(e.no)}" onclick="const id=this.dataset.id;askConfirm('Reverse '+this.dataset.no+'?',async()=>{await B.reverse(id);render()})">Reverse</button>`:''}`}]),[5])}
     </div>
   `;
 }
@@ -2281,57 +2982,650 @@ function pgHist(){
       <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px">
         <h3 style="margin:0">History entries</h3>
       </div>
-      ${tbl('transaction_history',['No.','Date','Type','Party','Invoice','Narration','Amount','Status','Actions'],rows.map(e=>[e.no,fd(e.date),VT[e.type]||e.type,e.party||'',e.inv||'',e.narr||'',Pp(e.total),e.revBy?'Reversed':e.revOf?'Reversal':'Posted',{html:`${storedFileActionBtn(e.att,e.no+' attachment',w?{kind:'entry',id:e.id,label:'attachment from '+e.no}:null)} ${w&&!e.revBy&&!e.revOf?`<button type="button" class="o s" data-id="${esc(e.id)}" data-no="${esc(e.no)}" onclick="const id=this.dataset.id;askConfirm('Reverse '+this.dataset.no+'?',async()=>{await B.reverse(id);render()})">Reverse</button>`:''}`}]),[6])}
+      ${tbl('transaction_history',['No.','Date','Type','Party','Invoice','Narration','Amount','Status','Actions'],rows.map(e=>[e.no,fd(e.date),VT[e.type]||e.type,e.party||'',e.inv||'',e.narr||'',Pp(e.total),e.revBy?'Reversed':e.revOf?'Reversal':'Posted',{html:`${storedFileActionBtn(e.att,e.no+' attachment',w?{kind:'entry',id:e.id,label:'attachment from '+e.no}:null)} ${w&&!e.revBy&&!e.revOf?`<button type="button" class="o s" data-id="${esc(e.id)}" onclick="editEntryGo(this.dataset.id)">Edit</button> <button type="button" class="o s" data-id="${esc(e.id)}" data-no="${esc(e.no)}" onclick="const id=this.dataset.id;askConfirm('Reverse '+this.dataset.no+'?',async()=>{await B.reverse(id);render()})">Reverse</button>`:''}`}]),[6])}
     </div>
   `;
 }
 
+/* ================= MODULE 1: GENERAL LEDGER (Accounting → General Ledger) ================= */
+function glSyncDraftFromDom(){
+  const g=id=>{const el=document.getElementById(id);return el?String(el.value||'').trim():''};
+  ui.ledDraft={
+    from:g('gl-from'),
+    to:g('gl-to'),
+    acct:g('gl-acct'),
+    type:g('gl-type'),
+    q:g('gl-q')
+  };
+}
+function glApplyFilters(){
+  glSyncDraftFromDom();
+  ui.led={...ui.led,...ui.ledDraft,page:1,error:''};
+  ui.arg=ui.led.acct||null;
+  render();
+}
+function glResetFilters(){
+  ui.led={from:'',to:'',acct:'',type:'',q:'',page:1,pageSize:ui.led.pageSize||25,loading:false,error:''};
+  ui.ledDraft={from:'',to:'',acct:'',type:'',q:''};
+  ui.arg=null;
+  render();
+}
+function glGoPage(p){
+  ui.led.page=Math.max(1,Number(p)||1);
+  render();
+}
+function glSetPageSize(sz){
+  ui.led.pageSize=sz==='all'?'all':Math.max(10,Number(sz)||25);
+  ui.led.page=1;
+  render();
+}
 function pgLed(){
-  const d=B.d(),w=B.can('write'),c=typeof ui.arg==='string'?ui.arg:'',a=c&&d.acc.find(x=>x.code==c);let rows=[],run=0;
-  if(a)d.entries.forEach(e=>e.lines.filter(l=>l.c==c).forEach(l=>{run+='AE'.includes(a.type)?l.dr-l.cr:l.cr-l.dr;rows.push([fd(e.date),e.no,e.narr||e.party||'',Pp(l.dr),Pp(l.cr),Pp(run)])}));
-  else d.entries.forEach(e=>e.lines.forEach(l=>rows.push([fd(e.date),e.no,(acctName(l.c))+(e.narr?' — '+e.narr:''),Pp(l.dr),Pp(l.cr)])));
+  const d=B.d();
+  if(!d){
+    return`<div class="top"><div><h1>General Ledger</h1><div class="m">All posted accounting transactions</div></div></div><div class="card"><div class="acct-state-box"><div class="acct-spinner"></div><strong>Loading ledger entries...</strong></div></div>`;
+  }
+  const argAcct=typeof ui.arg==='string'?ui.arg.trim():'';
+  if(argAcct&&argAcct!==ui.led.acct){
+    ui.led.acct=argAcct;
+    ui.ledDraft.acct=argAcct;
+    ui.led.page=1;
+  }
+  const st=ui.led;
+  const drf=ui.ledDraft;
+  const allEntries=sortEntriesChrono((d.entries||[]).filter(isPostedEntry));
+  const integrity=computeLedgerIntegrity(d.entries||[],d.acc||[]);
+  const mAll=B.bal(null,null);
+  const accList=buildAccountsByCode(d.acc||[],mAll);
+  const selAcct=st.acct?accList.find(a=>String(a.code)===String(st.acct)):null;
+  const singleMode=!!selAcct;
+  const qLow=String(st.q||'').trim().toLowerCase();
+
+  let openingBal=0;
+  let running=0;
+  if(singleMode&&st.from){
+    allEntries.forEach(e=>{
+      if(String(e.date||'')>=st.from)return;
+      (e.lines||[]).forEach(l=>{
+        if(String(l.c||'')!==String(selAcct.code))return;
+        const dr=Number.isFinite(Number(l.dr))?Math.round(Number(l.dr)):0;
+        const cr=Number.isFinite(Number(l.cr))?Math.round(Number(l.cr)):0;
+        openingBal+='AE'.includes(String(selAcct.type||'').toUpperCase())?(dr-cr):(cr-dr);
+      });
+    });
+    running=openingBal;
+  }
+
+  const lines=[];
+  const matchedVouchers=new Set();
+  let totalDr=0,totalCr=0;
+  allEntries.forEach(e=>{
+    const dt=normIsoDate(e.date);
+    const stF=normIsoDate(st.from),stT=normIsoDate(st.to);
+    if(stF&&dt<stF)return;
+    if(stT&&dt>stT)return;
+    if(st.type&&String(e.type||'').toUpperCase()!==st.type)return;
+    const vTypeLabel=VT[e.type]||e.type||'Journal';
+    const eNarr=String(e.narr||e.party||'').trim();
+    const eSearch=[e.no,vTypeLabel,e.party,e.inv,eNarr].join(' ').toLowerCase();
+    (e.lines||[]).forEach(l=>{
+      const code=String(l&&l.c!=null?l.c:'').trim();
+      if(singleMode&&code!==String(selAcct.code))return;
+      const aObj=accList.find(x=>String(x.code)===code);
+      const aLabel=aObj?`${aObj.code} ${aObj.name}`:code;
+      if(qLow&&!eSearch.includes(qLow)&&!aLabel.toLowerCase().includes(qLow))return;
+      const dr=Number.isFinite(Number(l.dr))?Math.round(Number(l.dr)):0;
+      const cr=Number.isFinite(Number(l.cr))?Math.round(Number(l.cr)):0;
+      totalDr+=dr;totalCr+=cr;
+      matchedVouchers.add(e.id||e.no);
+      let balVal=0;
+      if(singleMode){
+        running+='AE'.includes(String(selAcct.type||'').toUpperCase())?(dr-cr):(cr-dr);
+        balVal=running;
+      }
+      lines.push({
+        date:dt,
+        no:e.no||'',
+        type:vTypeLabel,
+        account:aLabel,
+        desc:eNarr||'—',
+        dr,cr,bal:balVal,
+        revBy:!!e.revBy,
+        revOf:!!e.revOf
+      });
+    });
+  });
+
+  const head=singleMode
+    ?['Date','Voucher Number','Voucher Type','Account Name','Description / Narration','Debit (₹)','Credit (₹)','Running Balance']
+    :['Date','Voucher Number','Voucher Type','Account Name','Description / Narration','Debit (₹)','Credit (₹)'];
+  const nc=singleMode?[5,6,7]:[5,6];
+
+  const exRows=[];
+  const pdfRows=[];
+  if(singleMode&&st.from&&openingBal!==0){
+    const ob=acctBalanceLabel(selAcct.type,openingBal);
+    exRows.push([fd(st.from),'','Opening',''+selAcct.code+' '+selAcct.name,'Opening balance before '+fd(st.from),'','', (openingBal/100)]);
+    pdfRows.push([fd(st.from),'','Opening',selAcct.code+' '+selAcct.name,'Opening balance before '+fd(st.from),'','',ob.text.replace('₹','Rs. ')+(ob.side?' '+ob.side:'')]);
+  }
+  lines.forEach(r=>{
+    const balFmt=singleMode?acctBalanceLabel(selAcct.type,r.bal):null;
+    const vNoText=r.no+(r.revBy?' (Reversed)':r.revOf?' (Reversal)':'');
+    exRows.push(singleMode
+      ?[fd(r.date),vNoText,r.type,r.account,r.desc,r.dr/100,r.cr/100,(r.bal/100)]
+      :[fd(r.date),vNoText,r.type,r.account,r.desc,r.dr/100,r.cr/100]);
+    pdfRows.push(singleMode
+      ?[fd(r.date),vNoText,r.type,r.account,r.desc,r.dr?inrPdf(r.dr):'-',r.cr?inrPdf(r.cr):'-',inrPdf(Math.abs(r.bal))+(balFmt&&balFmt.side?' '+balFmt.side:'')]
+      :[fd(r.date),vNoText,r.type,r.account,r.desc,r.dr?inrPdf(r.dr):'-',r.cr?inrPdf(r.cr):'-']);
+  });
+  exRows.push(singleMode
+    ?['','','','','Total',totalDr/100,totalCr/100,running/100]
+    :['','','','','Total',totalDr/100,totalCr/100]);
+  const endBalFmt=singleMode?acctBalanceLabel(selAcct.type,running):null;
+  pdfRows.push(singleMode
+    ?['','','','','Total',inrPdf(totalDr),inrPdf(totalCr),inrPdf(Math.abs(running))+(endBalFmt&&endBalFmt.side?' '+endBalFmt.side:'')]
+    :['','','','','Total',inrPdf(totalDr),inrPdf(totalCr)]);
+
+  const exIdx=registerExport(singleMode?'general_ledger_'+selAcct.code:'general_ledger',head,exRows,pdfRows,nc);
+
+  const pageSize=st.pageSize==='all'?Math.max(1,lines.length):Math.max(10,Number(st.pageSize)||25);
+  const totalPages=Math.max(1,Math.ceil(lines.length/pageSize));
+  const curPage=Math.min(Math.max(1,Number(st.page)||1),totalPages);
+  ui.led.page=curPage;
+  const startIdx=(curPage-1)*pageSize;
+  const pageLines=st.pageSize==='all'?lines:lines.slice(startIdx,startIdx+pageSize);
+
+  const diff=totalDr-totalCr;
+  const selRule=selAcct?('AE'.includes(String(selAcct.type||'').toUpperCase())?'Debit − Credit':'Credit − Debit'):'';
+  const balCard=singleMode
+    ?`<div class="acct-kpi-card is-accent">
+        <div class="acct-kpi-label">Selected Account Balance</div>
+        <div class="acct-kpi-value">${endBalFmt.text}${endBalFmt.side?`<span class="acct-drcr ${endBalFmt.cls}">${endBalFmt.side}</span>`:''}</div>
+        <div class="acct-kpi-sub">${esc(selAcct.code+' '+selAcct.name)} · ${selRule}</div>
+      </div>`
+    :`<div class="acct-kpi-card ${diff===0?'is-ok':'is-err'}">
+        <div class="acct-kpi-label">Debit / Credit Check</div>
+        <div class="acct-kpi-value ${diff===0?'is-ok':'is-err'}">${diff===0?'Balanced':inr(Math.abs(diff))}</div>
+        <div class="acct-kpi-sub">${diff===0?'Total Debit equals Total Credit':'Net difference across filtered lines'}</div>
+      </div>`;
+
+  const integrityIssues=[];
+  if(integrity.dupNos.length)integrityIssues.push(`Duplicate voucher numbers detected: ${esc(integrity.dupNos.join(', '))}`);
+  if(integrity.unbalanced.length)integrityIssues.push(`Unbalanced entries detected: ${esc(integrity.unbalanced.join(', '))}`);
+  if(integrity.unmapped.length)integrityIssues.push(`Unmapped account codes found: ${esc(integrity.unmapped.join(', '))}`);
+  const integrityHtml=integrityIssues.length
+    ?`<div class="acct-banner is-warn"><div><strong>Data integrity check:</strong> ${integrityIssues.join(' · ')}. Historical records are preserved; use <em>Reverse</em> to correct posted entries.</div></div>`
+    :'';
+
+  const acctOptsHtml=`<option value="">All accounts</option>`+accList.map(a=>`<option value="${esc(a.code)}"${String(drf.acct)===String(a.code)?' selected':''}>${esc(a.code+' — '+a.name+(a.unmapped?' (Unmapped)':''))}</option>`).join('');
+  const typeOptsHtml=`<option value="">All voucher types</option>`+Object.entries(VT).map(([k,v])=>`<option value="${esc(k)}"${drf.type===k?' selected':''}>${esc(v)}</option>`).join('');
+
+  const openingRowHtml=singleMode&&st.from
+    ?(()=>{const ob=acctBalanceLabel(selAcct.type,openingBal);return`<tr class="acct-opening-row"><td class="acct-date">${esc(fd(st.from))}</td><td>—</td><td><span class="acct-badge">Opening</span></td><td>${esc(selAcct.code+' '+selAcct.name)}</td><td class="acct-desc">Opening balance prior to ${esc(fd(st.from))}</td><td class="n acct-zero">—</td><td class="n acct-zero">—</td><td class="n">${ob.text}${ob.side?`<span class="acct-drcr ${ob.cls}">${ob.side}</span>`:''}</td></tr>`})()
+    :'';
+
+  const bodyRowsHtml=pageLines.map(r=>{
+    const balFmt=singleMode?acctBalanceLabel(selAcct.type,r.bal):null;
+    const statusBadge=r.revBy?' <span class="acct-badge acct-badge-warn">Reversed</span>':r.revOf?' <span class="acct-badge acct-badge-info">Reversal</span>':'';
+    return`<tr>
+      <td class="acct-date">${esc(fd(r.date))}</td>
+      <td class="acct-vno">${esc(r.no)}${statusBadge}</td>
+      <td><span class="acct-badge">${esc(r.type)}</span></td>
+      <td>${esc(r.account)}</td>
+      <td class="acct-desc">${esc(r.desc)}</td>
+      <td class="n${r.dr?'':' acct-zero'}">${r.dr?inr(r.dr):'—'}</td>
+      <td class="n${r.cr?'':' acct-zero'}">${r.cr?inr(r.cr):'—'}</td>
+      ${singleMode?`<td class="n">${balFmt.text}${balFmt.side?`<span class="acct-drcr ${balFmt.cls}">${balFmt.side}</span>`:''}</td>`:''}
+    </tr>`;
+  }).join('');
+
+  const tableHtml=st.loading
+    ?`<div class="acct-state-box"><div class="acct-spinner"></div><strong>Loading ledger transactions...</strong><span>Please wait while posted vouchers are fetched.</span></div>`
+    :st.error
+      ?`<div class="acct-state-box"><strong class="err">Could not load General Ledger</strong><span>${esc(st.error)}</span><button type="button" class="o s" onclick="glResetFilters()">Reset filters</button></div>`
+      :!lines.length
+        ?`<div class="acct-state-box"><strong>No matching ledger entries</strong><span>${allEntries.length?'Try adjusting or resetting your date range, account, voucher type, or search query.':'Post a voucher, expense, or journal entry to see double-entry ledger postings here.'}</span>${(st.from||st.to||st.acct||st.type||st.q)?`<button type="button" class="o s" onclick="glResetFilters()">Reset filters</button>`:''}</div>`
+        :`<div class="acct-table-wrap">
+            <table class="acct-table">
+              <thead><tr>${head.map((h,j)=>`<th class="${nc.includes(j)?'n':''}">${esc(h)}</th>`).join('')}</tr></thead>
+              <tbody>${openingRowHtml}${bodyRowsHtml}</tbody>
+              <tfoot>
+                <tr>
+                  <td colspan="5">Total (${lines.length} line${lines.length===1?'':'s'} across ${matchedVouchers.size} voucher${matchedVouchers.size===1?'':'s'})</td>
+                  <td class="n">${inr(totalDr)}</td>
+                  <td class="n">${inr(totalCr)}</td>
+                  ${singleMode?`<td class="n">${endBalFmt.text}${endBalFmt.side?`<span class="acct-drcr ${endBalFmt.cls}">${endBalFmt.side}</span>`:''}</td>`:''}
+                </tr>
+              </tfoot>
+            </table>
+          </div>`;
+
+  const rangeStart=lines.length?startIdx+1:0;
+  const rangeEnd=st.pageSize==='all'?lines.length:Math.min(startIdx+pageSize,lines.length);
+  const paginationHtml=lines.length?`
+    <div class="acct-pagination">
+      <span>Showing <strong>${rangeStart}–${rangeEnd}</strong> of <strong>${lines.length}</strong> ledger lines</span>
+      <div class="acct-page-btns">
+        <label style="display:inline-flex;align-items:center;gap:6px;font-weight:500;color:var(--muted)">Rows
+          <select aria-label="Rows per page" onchange="glSetPageSize(this.value)">
+            <option value="25"${st.pageSize===25?' selected':''}>25</option>
+            <option value="50"${st.pageSize===50?' selected':''}>50</option>
+            <option value="100"${st.pageSize===100?' selected':''}>100</option>
+            <option value="all"${st.pageSize==='all'?' selected':''}>All</option>
+          </select>
+        </label>
+        <button type="button" class="o s" ${curPage<=1?'disabled':''} onclick="glGoPage(${curPage-1})">Prev</button>
+        <span style="padding:0 6px;color:var(--ink-2)">Page ${curPage} / ${totalPages}</span>
+        <button type="button" class="o s" ${curPage>=totalPages?'disabled':''} onclick="glGoPage(${curPage+1})">Next</button>
+      </div>
+    </div>`:'';
+
   return`
     <div class="top">
       <div>
-        <h1>${a?esc(a.name):'General ledger'}</h1>
-        <div class="m">${a?'Account ledger with running balance':'All postings in date order'}</div>
+        <h1>General Ledger</h1>
+        <div class="m">All posted accounting transactions${singleMode?' · Viewing '+esc(selAcct.code+' '+selAcct.name):''}</div>
       </div>
-      <label style="min-width:260px">View<select onchange="this.value?go('led',this.value):go('led')"><option value="">All accounts</option>${accOpts(c)}</select></label>
+      <div class="row" style="margin:0">
+        <button type="button" class="o s" ${lines.length?'':'disabled'} onclick="expCsv(${exIdx})">Export to Excel</button>
+        <button type="button" class="o s" ${lines.length?'':'disabled'} onclick="savePdf(${exIdx})">Save as PDF</button>
+      </div>
     </div>
+
+    <div class="card acct-filter-card">
+      <div class="acct-filter-grid">
+        <label><span>From Date</span><input id="gl-from" type="date" value="${esc(drf.from)}"></label>
+        <label><span>To Date</span><input id="gl-to" type="date" value="${esc(drf.to)}"></label>
+        <label><span>Account</span><select id="gl-acct">${acctOptsHtml}</select></label>
+        <label><span>Voucher Type</span><select id="gl-type">${typeOptsHtml}</select></label>
+        <label class="acct-span-2"><span>Search</span><input id="gl-q" type="search" value="${esc(drf.q)}" placeholder="Voucher no., account, narration, party, invoice..." onkeydown="if(event.key==='Enter'){event.preventDefault();glApplyFilters()}"></label>
+      </div>
+      <div class="acct-filter-actions">
+        <button type="button" onclick="glApplyFilters()">Apply Filters</button>
+        <button type="button" class="o" onclick="glResetFilters()">Reset Filters</button>
+        <div class="acct-filter-actions-right">
+          <span class="m" style="font-size:12px">Audit trail active — reverse posted entries to correct</span>
+        </div>
+      </div>
+    </div>
+
+    ${integrityHtml}
+
+    <div class="acct-kpi-grid">
+      <div class="acct-kpi-card">
+        <div class="acct-kpi-label">Total Debit</div>
+        <div class="acct-kpi-value">${inr(totalDr)}</div>
+        <div class="acct-kpi-sub">${st.from||st.to?'Filtered date range':'All posted periods'}</div>
+      </div>
+      <div class="acct-kpi-card">
+        <div class="acct-kpi-label">Total Credit</div>
+        <div class="acct-kpi-value">${inr(totalCr)}</div>
+        <div class="acct-kpi-sub">${st.from||st.to?'Filtered date range':'All posted periods'}</div>
+      </div>
+      <div class="acct-kpi-card">
+        <div class="acct-kpi-label">Number of Entries</div>
+        <div class="acct-kpi-value">${matchedVouchers.size}</div>
+        <div class="acct-kpi-sub">${lines.length} debit / credit line${lines.length===1?'':'s'}</div>
+      </div>
+      ${balCard}
+    </div>
+
     <div class="card">
-      ${w&&d.entries.length?`<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px"><h3 style="margin:0">${a?'Account entries':'Ledger entries'}</h3><span class="m" style="font-size:12px">Audit trail active — reverse entries to correct</span></div>`:''}
-      ${tbl(a?'ledger_'+c:'general_ledger',a?['Date','Entry','Details','Debit','Credit','Balance']:['Date','Entry','Details','Debit','Credit'],rows,a?[3,4,5]:[3,4])}
+      <div class="acct-table-head-bar">
+        <h3 style="margin:0">${singleMode?esc(selAcct.name)+' Ledger':'Posted Ledger Entries'}</h3>
+        <span class="m" style="font-size:12px">${st.from?('From '+fd(st.from)):'From start'} ${st.to?('to '+fd(st.to)):'to latest'}</span>
+      </div>
+      ${tableHtml}
+      ${paginationHtml}
     </div>
   `;
 }
 
-const acctName=c=>(B.d().acc.find(a=>a.code==c)||{}).name||c;
+const acctName=c=>(B.d().acc.find(a=>String(a.code)==String(c))||{}).name||c;
 
+/* ================= MODULE 2: FINANCIAL REPORTS (Tax & Reporting → Financial Reports) ================= */
+function repSyncDraftFromDom(fixedType){
+  const g=id=>{const el=document.getElementById(id);return el?String(el.value||'').trim():''};
+  ui.repDraft={
+    type:fixedType||g('rep-type')||ui.repState.type||'pl',
+    from:g('rep-from'),
+    to:g('rep-to')
+  };
+}
+function repGenerate(fixedType){
+  repSyncDraftFromDom(fixedType);
+  const rawFrom=String(ui.repDraft.from||'').trim();
+  const rawTo=String(ui.repDraft.to||'').trim();
+  const from=rawFrom?normIsoDate(rawFrom):'';
+  const to=rawTo?normIsoDate(rawTo):'';
+  if(rawFrom&&!from){
+    ui.repState={...ui.repState,type:ui.repDraft.type,error:'Enter a valid From Date (YYYY-MM-DD or DD-MM-YYYY).',loading:false};
+    render();return;
+  }
+  if(rawTo&&!to){
+    ui.repState={...ui.repState,type:ui.repDraft.type,error:'Enter a valid To Date (YYYY-MM-DD or DD-MM-YYYY).',loading:false};
+    render();return;
+  }
+  if(from&&to&&from>to){
+    ui.repState={...ui.repState,type:ui.repDraft.type,error:'From Date cannot be after To Date.',loading:false};
+    render();return;
+  }
+  ui.repDraft={type:ui.repDraft.type,from,to};
+  ui.repState={type:ui.repDraft.type,from,to,loading:false,error:''};
+  ui.rep=ui.repState.type;
+  ui.from=ui.repState.from;
+  ui.to=ui.repState.to;
+  render();
+}
+function repPeriodLabel(from,to,mode){
+  if(mode==='asof')return to?('As of '+fd(to)):'As of latest posted date';
+  if(from&&to)return fd(from)+' to '+fd(to);
+  if(from)return'From '+fd(from);
+  if(to)return'Up to '+fd(to);
+  return'All posted entries';
+}
 function pgRep(fixedType){
   const role=B.role(),canS3=role!=='VIEWER';
-  const cur=fixedType||ui.rep||'tb';
-  const r=B.rep(ui.from,ui.to),acc=B.d().acc,m=r.m;let body='';
-  if(cur=='tb'){let td=0,tc=0;const rows=acc.map(a=>{const x=m[a.code]||{dr:0,cr:0},n=x.dr-x.cr;if(!n&&!x.dr)return null;td+=Math.max(n,0);tc+=Math.max(-n,0);return[a.code,a.name,Pp(Math.max(n,0)),Pp(Math.max(-n,0))]}).filter(Boolean);rows.push(['','Total',Pp(td),Pp(tc)]);body=tbl('trial_balance',['Code','Account','Debit','Credit'],rows,[2,3])}
-  if(cur=='pl'){const g=t=>acc.filter(a=>a.type==t).map(a=>[a.name,Pp(B.net(a,m))]).filter(x=>x[1].p);body=tbl('profit_and_loss',['Line','Amount'],[['Income',''],...g('I'),['Total income',Pp(r.inc)],['Expenses',''],...g('E'),['Total expenses',Pp(r.exp)],['Net profit',Pp(r.profit)]],[1])}
-  if(cur=='bs'){const g=t=>acc.filter(a=>a.type==t).map(a=>[a.name,Pp(B.net(a,m))]).filter(x=>x[1].p);body=tbl('balance_sheet',['Line','Amount'],[['Assets',''],...g('A'),['Total assets',Pp(r.A)],['Liabilities',''],...g('L'),['Equity',''],...g('Q'),['Current period profit',Pp(r.profit)],['Total liabilities and equity',Pp(r.L+r.Q+r.profit)]],[1])+(r.A==r.L+r.Q+r.profit?'<p class="ok" style="margin-top:12px">Balance sheet balances.</p>':'<p class="err" style="margin-top:12px">Does not balance.</p>')}
-  if(cur=='cf')body=cfRep(r,m,acc)+(fixedType==='cf'&&canS3?`<div style="margin-top:24px"><h3>Schedule III statements</h3>${s3Rep(r,m,acc)}</div>`:'');
-  if(cur=='s3')body=s3Rep(r,m,acc);
-  const titleMap={tb:'Trial Balance',pl:'Profit & Loss',bs:'Balance Sheet',cf:canS3&&fixedType==='cf'?'Cash Flow & Schedule III':'Cash Flow',s3:'Schedule III Statements'};
+  if(!fixedType&&ui.repState){
+    if(ui.rep&&!ui.repState.type)ui.repState.type=ui.rep;
+  }
+  const cur=fixedType||ui.repState.type||'pl';
+  const from=ui.repState.from||'';
+  const to=ui.repState.to||'';
+  const drfType=fixedType||ui.repDraft.type||cur;
+  const drfFrom=ui.repDraft.from||'';
+  const drfTo=ui.repDraft.to||'';
+  const biz=(B.signedIn()&&B.me().biz)||'ABLE Heat Engineering';
+
+  const titleMap={
+    pl:'Profit & Loss',
+    bs:'Balance Sheet',
+    tb:'Trial Balance',
+    cf:canS3&&fixedType==='cf'?'Cash Flow & Schedule III':'Cash Flow Statement'
+  };
+
+  let bodyHtml='';
+  let exportIdx=-1;
+  let errorMsg=ui.repState.error||'';
+
+  try{
+    if(cur==='pl'){
+      const pl=buildProfitAndLoss(from,to);
+      const exRows=[],pdfRows=[];
+      const buildStmtRows=(title,rows,totalLabel,totalAmt)=>{
+        let h=`<tr class="acct-section-row"><td colspan="2">${esc(title)}</td></tr>`;
+        exRows.push([title,'']);pdfRows.push([title,'']);
+        rows.forEach(r=>{
+          h+=`<tr class="acct-indent"><td>${esc(r.label)}</td><td class="n${r.total?'':' acct-zero'}">${inr(r.total)}</td></tr>`;
+          exRows.push(['  '+r.label,r.total/100]);
+          pdfRows.push(['  '+r.label,inrPdf(r.total)]);
+          const showDetail=r.items.length>1||(r.items.length===1&&r.items[0].name.toLowerCase()!==r.label.toLowerCase());
+          if(showDetail){
+            r.items.forEach(it=>{
+              h+=`<tr class="acct-sub-detail"><td>${esc(it.code?it.code+' '+it.name:it.name)}</td><td class="n">${inr(it.amt)}</td></tr>`;
+              exRows.push(['    '+(it.code?it.code+' ':'')+it.name,it.amt/100]);
+              pdfRows.push(['    '+(it.code?it.code+' ':'')+it.name,inrPdf(it.amt)]);
+            });
+          }
+        });
+        h+=`<tr class="acct-subtotal-row"><td>${esc(totalLabel)}</td><td class="n">${inr(totalAmt)}</td></tr>`;
+        exRows.push([totalLabel,totalAmt/100]);pdfRows.push([totalLabel,inrPdf(totalAmt)]);
+        return h;
+      };
+      const isProfit=pl.netProfit>=0;
+      const finalLabel=isProfit?'Net Profit':'Net Loss';
+      const rowsHtml=buildStmtRows('Income',pl.incomeRows,'Total Income',pl.totalIncome)
+        +buildStmtRows('Expenses',pl.expenseRows,'Total Expenses',pl.totalExpenses)
+        +`<tr class="${isProfit?'acct-profit-row':'acct-loss-row'}"><td>${finalLabel}</td><td class="n">${inr(pl.netProfit)}</td></tr>`;
+      exRows.push([finalLabel,pl.netProfit/100]);
+      pdfRows.push([finalLabel,inrPdf(pl.netProfit)]);
+      exportIdx=registerExport('profit_and_loss',['Particulars','Amount (₹)'],exRows,pdfRows,[1]);
+      const margin=pl.totalIncome>0?((pl.netProfit/pl.totalIncome)*100).toFixed(1)+'%':'—';
+      bodyHtml=`
+        <div class="acct-kpi-grid">
+          <div class="acct-kpi-card"><div class="acct-kpi-label">Total Income</div><div class="acct-kpi-value">${inr(pl.totalIncome)}</div><div class="acct-kpi-sub">Sales + Other Income</div></div>
+          <div class="acct-kpi-card"><div class="acct-kpi-label">Total Expenses</div><div class="acct-kpi-value">${inr(pl.totalExpenses)}</div><div class="acct-kpi-sub">Purchases + Operating costs</div></div>
+          <div class="acct-kpi-card ${isProfit?'is-ok':'is-err'}"><div class="acct-kpi-label">${finalLabel}</div><div class="acct-kpi-value ${isProfit?'is-ok':'is-err'}">${inr(pl.netProfit)}</div><div class="acct-kpi-sub">Total Income − Total Expenses</div></div>
+          <div class="acct-kpi-card"><div class="acct-kpi-label">Net Margin</div><div class="acct-kpi-value">${margin}</div><div class="acct-kpi-sub">${esc(repPeriodLabel(from,to,'period'))}</div></div>
+        </div>
+        <div class="card">
+          <div class="acct-stmt-header">
+            <div>
+              <h2>PROFIT &amp; LOSS STATEMENT</h2>
+              <div class="m">${esc(biz)} · ${esc(repPeriodLabel(from,to,'period'))}</div>
+            </div>
+            <span class="acct-badge ${isProfit?'acct-badge-ok':'acct-badge-err'}">${finalLabel}: ${inr(pl.netProfit)}</span>
+          </div>
+          <div class="acct-table-wrap is-report">
+            <table class="acct-table">
+              <thead><tr><th>Particulars</th><th class="n">Amount (₹)</th></tr></thead>
+              <tbody>${rowsHtml}</tbody>
+            </table>
+          </div>
+        </div>`;
+    }else if(cur==='bs'){
+      const bs=buildBalanceSheet(from,to);
+      const exRows=[],pdfRows=[];
+      const renderSideRows=(rows,isExport)=>{
+        let h='';
+        rows.forEach(r=>{
+          if(r.label==='Other Liabilities'&&r.total===0&&!r.items.length)return;
+          h+=`<tr class="acct-indent"><td>${esc(r.label)}</td><td class="n${r.total?'':' acct-zero'}">${inr(r.total)}</td></tr>`;
+          if(isExport){exRows.push(['  '+r.label,r.total/100]);pdfRows.push(['  '+r.label,inrPdf(r.total)]);}
+          const showDetail=r.items.length>1||(r.items.length===1&&r.items[0].name.toLowerCase()!==r.label.toLowerCase()&&r.items[0].name!==r.label);
+          if(showDetail){
+            r.items.forEach(it=>{
+              h+=`<tr class="acct-sub-detail"><td>${esc(it.code?it.code+' '+it.name:it.name)}</td><td class="n">${inr(it.amt)}</td></tr>`;
+              if(isExport){exRows.push(['    '+(it.code?it.code+' ':'')+it.name,it.amt/100]);pdfRows.push(['    '+(it.code?it.code+' ':'')+it.name,inrPdf(it.amt)]);}
+            });
+          }
+        });
+        return h;
+      };
+      exRows.push(['ASSETS','']);pdfRows.push(['ASSETS','']);
+      const assetsBody=renderSideRows(bs.assetRows,true);
+      exRows.push(['Total Assets',bs.totalAssets/100]);pdfRows.push(['Total Assets',inrPdf(bs.totalAssets)]);
+      exRows.push(['','']);pdfRows.push(['','']);
+      exRows.push(['LIABILITIES','']);pdfRows.push(['LIABILITIES','']);
+      const liabBody=renderSideRows(bs.liabRows,true);
+      exRows.push(['EQUITY','']);pdfRows.push(['EQUITY','']);
+      const eqBody=renderSideRows(bs.equityRows,true);
+      exRows.push(['Total Liabilities and Equity',bs.totalLiabEq/100]);pdfRows.push(['Total Liabilities and Equity',inrPdf(bs.totalLiabEq)]);
+      exportIdx=registerExport('balance_sheet',['Particulars','Amount (₹)'],exRows,pdfRows,[1]);
+      bodyHtml=`
+        <div class="acct-banner ${bs.balanced?'is-ok':'is-err'}">
+          <div>
+            <strong>${bs.balanced?'Balance Sheet is balanced':'Balance Sheet difference detected'}:</strong>
+            Total Assets (${inr(bs.totalAssets)}) ${bs.balanced?'=':'≠'} Total Liabilities &amp; Equity (${inr(bs.totalLiabEq)})
+            ${bs.balanced?'':` · Difference: ${inr(Math.abs(bs.diff))}`}
+          </div>
+          <span class="acct-badge ${bs.balanced?'acct-badge-ok':'acct-badge-err'}">${bs.balanced?'BALANCED':'UNBALANCED'}</span>
+        </div>
+        <div class="acct-kpi-grid">
+          <div class="acct-kpi-card"><div class="acct-kpi-label">Total Assets</div><div class="acct-kpi-value">${inr(bs.totalAssets)}</div><div class="acct-kpi-sub">${esc(repPeriodLabel(from,to,'asof'))}</div></div>
+          <div class="acct-kpi-card"><div class="acct-kpi-label">Total Liabilities</div><div class="acct-kpi-value">${inr(bs.totalLiabilities)}</div><div class="acct-kpi-sub">Payables, GST, TDS &amp; Loans</div></div>
+          <div class="acct-kpi-card"><div class="acct-kpi-label">Total Equity</div><div class="acct-kpi-value">${inr(bs.totalEquity)}</div><div class="acct-kpi-sub">Includes Current Period Profit</div></div>
+          <div class="acct-kpi-card ${bs.balanced?'is-ok':'is-err'}"><div class="acct-kpi-label">Current Period Profit</div><div class="acct-kpi-value ${bs.currentProfit>=0?'is-ok':'is-err'}">${inr(bs.currentProfit)}</div><div class="acct-kpi-sub">${from?'Prior profit rolled to Retained Earnings':'Included once in Equity'}</div></div>
+        </div>
+        <div class="acct-bs-grid">
+          <div class="acct-bs-panel">
+            <div class="acct-bs-panel-head"><h3>Assets</h3><span class="m">${esc(repPeriodLabel(from,to,'asof'))}</span></div>
+            <table class="acct-table">
+              <thead><tr><th>Particulars</th><th class="n">Amount (₹)</th></tr></thead>
+              <tbody>
+                ${assetsBody}
+                <tr class="acct-grand-row"><td>Total Assets</td><td class="n">${inr(bs.totalAssets)}</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="acct-bs-panel">
+            <div class="acct-bs-panel-head"><h3>Liabilities and Equity</h3><span class="m">${esc(repPeriodLabel(from,to,'asof'))}</span></div>
+            <table class="acct-table">
+              <thead><tr><th>Particulars</th><th class="n">Amount (₹)</th></tr></thead>
+              <tbody>
+                <tr class="acct-section-row"><td colspan="2">Liabilities</td></tr>
+                ${liabBody}
+                <tr class="acct-section-row"><td colspan="2">Equity</td></tr>
+                ${eqBody}
+                <tr class="acct-grand-row"><td>Total Liabilities and Equity</td><td class="n">${inr(bs.totalLiabEq)}</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>`;
+    }else if(cur==='tb'){
+      const tb=buildTrialBalance(from,to);
+      const exRows=tb.rows.map(r=>[r.code,r.name,r.type,r.dr/100,r.cr/100]);
+      exRows.push(['','Total','',tb.totalDr/100,tb.totalCr/100]);
+      exRows.push(['','Difference','',Math.abs(tb.diff)/100,0]);
+      const pdfRows=tb.rows.map(r=>[r.code,r.name,r.type,r.dr?inrPdf(r.dr):'-',r.cr?inrPdf(r.cr):'-']);
+      pdfRows.push(['','Total','',inrPdf(tb.totalDr),inrPdf(tb.totalCr)]);
+      pdfRows.push(['','Difference','',inrPdf(Math.abs(tb.diff)),tb.balanced?'Balanced':'Unbalanced']);
+      exportIdx=registerExport('trial_balance',['Account Code','Account Name','Account Type','Debit Balance (₹)','Credit Balance (₹)'],exRows,pdfRows,[3,4]);
+      const tbRowsHtml=tb.rows.length
+        ?tb.rows.map(r=>`<tr>
+            <td class="mono">${esc(r.code)}</td>
+            <td>${esc(r.name)}</td>
+            <td><span class="acct-badge">${esc(r.type)}</span></td>
+            <td class="n${r.dr?'':' acct-zero'}">${r.dr?inr(r.dr):'—'}</td>
+            <td class="n${r.cr?'':' acct-zero'}">${r.cr?inr(r.cr):'—'}</td>
+          </tr>`).join('')
+        :`<tr><td colspan="5"><div class="acct-state-box"><strong>No posted account balances</strong><span>Post transactions to generate a Trial Balance.</span></div></td></tr>`;
+      bodyHtml=`
+        <div class="acct-banner ${tb.balanced?'is-ok':'is-err'}">
+          <div>
+            <strong>${tb.balanced?'Trial Balance is balanced':'Trial Balance is out of balance'}:</strong>
+            Total Debit (${inr(tb.totalDr)}) ${tb.balanced?'=':'≠'} Total Credit (${inr(tb.totalCr)})
+            ${tb.balanced?'':` · Difference: ${inr(Math.abs(tb.diff))}`}
+          </div>
+          <span class="acct-badge ${tb.balanced?'acct-badge-ok':'acct-badge-err'}">${tb.balanced?'BALANCED':'UNBALANCED'}</span>
+        </div>
+        <div class="acct-kpi-grid">
+          <div class="acct-kpi-card"><div class="acct-kpi-label">Total Debit</div><div class="acct-kpi-value">${inr(tb.totalDr)}</div><div class="acct-kpi-sub">${tb.rows.length} accounts shown</div></div>
+          <div class="acct-kpi-card"><div class="acct-kpi-label">Total Credit</div><div class="acct-kpi-value">${inr(tb.totalCr)}</div><div class="acct-kpi-sub">${esc(repPeriodLabel(from,to,'asof'))}</div></div>
+          <div class="acct-kpi-card ${tb.balanced?'is-ok':'is-err'}"><div class="acct-kpi-label">Difference</div><div class="acct-kpi-value ${tb.balanced?'is-ok':'is-err'}">${inr(Math.abs(tb.diff))}</div><div class="acct-kpi-sub">${tb.balanced?'Zero difference':'Check unmapped or unbalanced entries'}</div></div>
+        </div>
+        <div class="card">
+          <div class="acct-stmt-header">
+            <div>
+              <h2>TRIAL BALANCE</h2>
+              <div class="m">${esc(biz)} · ${esc(repPeriodLabel(from,to,'asof'))}</div>
+            </div>
+            <span class="acct-badge ${tb.balanced?'acct-badge-ok':'acct-badge-err'}">${tb.balanced?'BALANCED':'UNBALANCED'}</span>
+          </div>
+          <div class="acct-table-wrap is-report">
+            <table class="acct-table">
+              <thead><tr><th>Account Code</th><th>Account Name</th><th>Account Type</th><th class="n">Debit Balance (₹)</th><th class="n">Credit Balance (₹)</th></tr></thead>
+              <tbody>${tbRowsHtml}</tbody>
+              <tfoot>
+                <tr>
+                  <td colspan="3">Total</td>
+                  <td class="n">${inr(tb.totalDr)}</td>
+                  <td class="n">${inr(tb.totalCr)}</td>
+                </tr>
+                <tr>
+                  <td colspan="3">Difference (${tb.balanced?'Balanced':'Unbalanced'})</td>
+                  <td colspan="2" class="n ${tb.balanced?'ok':'err'}">${inr(Math.abs(tb.diff))}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        </div>`;
+    }else if(cur==='cf'){
+      const cf=buildDirectCashFlow(from,to);
+      const exRows=[],pdfRows=[];
+      const renderCfGroup=(title,items,subtotalLabel,subtotal)=>{
+        let h=`<tr class="acct-section-row"><td colspan="2">${esc(title)}</td></tr>`;
+        exRows.push([title,'']);pdfRows.push([title,'']);
+        if(!items.length){
+          h+=`<tr class="acct-indent"><td class="m">No cash or bank movements in this section</td><td class="n acct-zero">${inr(0)}</td></tr>`;
+          exRows.push(['  No cash or bank movements',0]);pdfRows.push(['  No cash or bank movements',inrPdf(0)]);
+        }else{
+          items.forEach(it=>{
+            h+=`<tr class="acct-indent"><td>${esc(it.label)}</td><td class="n ${it.amt>=0?'':'err'}">${inr(it.amt)}</td></tr>`;
+            exRows.push(['  '+it.label,it.amt/100]);pdfRows.push(['  '+it.label,inrPdf(it.amt)]);
+          });
+        }
+        h+=`<tr class="acct-subtotal-row"><td>${esc(subtotalLabel)}</td><td class="n ${subtotal>=0?'ok':'err'}">${inr(subtotal)}</td></tr>`;
+        exRows.push([subtotalLabel,subtotal/100]);pdfRows.push([subtotalLabel,inrPdf(subtotal)]);
+        return h;
+      };
+      exRows.push(['Opening Cash and Bank Balance',cf.opening/100]);
+      pdfRows.push(['Opening Cash and Bank Balance',inrPdf(cf.opening)]);
+      const groupsHtml=renderCfGroup('Operating Activities',cf.operating,'Net Cash from Operating Activities',cf.opTotal)
+        +renderCfGroup('Investing Activities',cf.investing,'Net Cash from Investing Activities',cf.invTotal)
+        +renderCfGroup('Financing Activities',cf.financing,'Net Cash from Financing Activities',cf.finTotal);
+      exRows.push(['Total Cash Inflow',cf.totalInflow/100]);pdfRows.push(['Total Cash Inflow',inrPdf(cf.totalInflow)]);
+      exRows.push(['Total Cash Outflow',cf.totalOutflow/100]);pdfRows.push(['Total Cash Outflow',inrPdf(cf.totalOutflow)]);
+      exRows.push(['Net Cash Flow',cf.netCashFlow/100]);pdfRows.push(['Net Cash Flow',inrPdf(cf.netCashFlow)]);
+      exRows.push(['Closing Cash and Bank Balance',cf.closing/100]);pdfRows.push(['Closing Cash and Bank Balance',inrPdf(cf.closing)]);
+      exportIdx=registerExport('cash_flow_statement',['Particulars','Amount (₹)'],exRows,pdfRows,[1]);
+      bodyHtml=`
+        <div class="acct-kpi-grid">
+          <div class="acct-kpi-card"><div class="acct-kpi-label">Opening Cash &amp; Bank</div><div class="acct-kpi-value">${inr(cf.opening)}</div><div class="acct-kpi-sub">${from?'Before '+fd(from):'Start of books'}</div></div>
+          <div class="acct-kpi-card is-ok"><div class="acct-kpi-label">Total Cash Inflow</div><div class="acct-kpi-value is-ok">${inr(cf.totalInflow)}</div><div class="acct-kpi-sub">Actual Cash &amp; Bank debits</div></div>
+          <div class="acct-kpi-card is-err"><div class="acct-kpi-label">Total Cash Outflow</div><div class="acct-kpi-value is-err">${inr(cf.totalOutflow)}</div><div class="acct-kpi-sub">Actual Cash &amp; Bank credits</div></div>
+          <div class="acct-kpi-card is-accent"><div class="acct-kpi-label">Net Cash Flow</div><div class="acct-kpi-value ${cf.netCashFlow>=0?'is-ok':'is-err'}">${inr(cf.netCashFlow)}</div><div class="acct-kpi-sub">Inflow − Outflow</div></div>
+          <div class="acct-kpi-card"><div class="acct-kpi-label">Closing Cash &amp; Bank</div><div class="acct-kpi-value">${inr(cf.closing)}</div><div class="acct-kpi-sub">${cf.matched?'Matches ledger Cash & Bank':'Differs from ledger: '+inr(cf.closingLedger)}</div></div>
+        </div>
+        <div class="card">
+          <div class="acct-stmt-header">
+            <div>
+              <h2>CASH FLOW STATEMENT</h2>
+              <div class="m">${esc(biz)} · Direct method from actual cash &amp; bank movements · ${esc(repPeriodLabel(from,to,'period'))}</div>
+            </div>
+            <span class="acct-badge acct-badge-info">Direct Method</span>
+          </div>
+          <div class="acct-table-wrap is-report">
+            <table class="acct-table">
+              <thead><tr><th>Particulars</th><th class="n">Amount (₹)</th></tr></thead>
+              <tbody>
+                <tr class="acct-opening-row"><td>Opening Cash and Bank Balance</td><td class="n">${inr(cf.opening)}</td></tr>
+                ${groupsHtml}
+                <tr class="acct-section-row"><td colspan="2">Summary Reconciliation</td></tr>
+                <tr class="acct-indent"><td>Total Cash Inflow</td><td class="n ok">${inr(cf.totalInflow)}</td></tr>
+                <tr class="acct-indent"><td>Total Cash Outflow</td><td class="n err">${inr(cf.totalOutflow)}</td></tr>
+                <tr class="acct-subtotal-row"><td>Net Cash Flow (Inflow − Outflow)</td><td class="n ${cf.netCashFlow>=0?'ok':'err'}">${inr(cf.netCashFlow)}</td></tr>
+                <tr class="acct-grand-row"><td>Closing Cash and Bank Balance</td><td class="n">${inr(cf.closing)}</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>`;
+      if(fixedType==='cf'&&canS3){
+        const r=B.rep(from,to);
+        bodyHtml+=`<div class="card" style="margin-top:18px"><h3>Schedule III Statements</h3>${s3Rep(r,r.m,B.d().acc||[])}</div>`;
+      }
+    }
+  }catch(err){
+    errorMsg=err&&err.message?err.message:'Unable to generate report.';
+  }
+
+  if(errorMsg){
+    bodyHtml=`<div class="card"><div class="acct-state-box"><strong class="err">Report error</strong><span>${esc(errorMsg)}</span></div></div>`;
+  }
+
   return`
     <div class="top">
       <div>
-        <h1>${fixedType?(titleMap[fixedType]||'Reports'):'Reports'}</h1>
-        <div class="m">Live financial statements from posted entries.${canS3?' Schedule III lines are mapped by account type and code; confirm mapping with your CA.':''}</div>
+        <h1>${fixedType?(titleMap[fixedType]||'Financial Reports'):'Financial Reports'}</h1>
+        <div class="m">Live financial statements generated strictly from actual posted accounting transactions.</div>
       </div>
     </div>
-    <div class="card">
-      <div class="f">
-        ${fixedType?'':`<label>Report<select onchange="ui.rep=this.value;render()">${opts([['tb','Trial Balance'],['pl','Profit and Loss'],['bs','Balance Sheet'],['cf','Cash Flow'],...(canS3?[['s3','Schedule III statements']]:[])],cur)}</select></label>`}
-        <label>From<input type="date" value="${ui.from}" onchange="ui.from=this.value;render()"></label>
-        <label>To<input type="date" value="${ui.to}" onchange="ui.to=this.value;render()"></label>
+
+    <div class="card acct-filter-card">
+      <div class="acct-filter-grid">
+        ${fixedType?'':`<label><span>Report</span><select id="rep-type" onchange="repGenerate()">${opts([['pl','Profit & Loss'],['bs','Balance Sheet'],['tb','Trial Balance'],['cf','Cash Flow Statement']],drfType)}</select></label>`}
+        <label><span>From Date</span><input id="rep-from" type="date" value="${esc(drfFrom)}"></label>
+        <label><span>To Date</span><input id="rep-to" type="date" value="${esc(drfTo)}"></label>
+      </div>
+      <div class="acct-filter-actions">
+        <button type="button" onclick="repGenerate('${fixedType||''}')">Generate Report</button>
+        <div class="acct-filter-actions-right">
+          <button type="button" class="o" ${exportIdx>=0?'':'disabled'} onclick="expCsv(${exportIdx})">Export to Excel</button>
+          <button type="button" class="o" ${exportIdx>=0?'':'disabled'} onclick="savePdf(${exportIdx})">Save as PDF</button>
+        </div>
       </div>
     </div>
-    <div class="card">${body}</div>
+
+    ${bodyHtml}
   `;
 }
 
@@ -3280,7 +4574,26 @@ const W1='zero one two three four five six seven eight nine ten eleven twelve th
 function words(p){let r=Math.floor(p/100);const ps=p%100,o=[];for(const[d,t]of[[1e7,'crore'],[1e5,'lakh'],[1e3,'thousand']])if(r>=d){o.push(w999(Math.floor(r/d))+' '+t);r%=d}if(r||!o.length)o.push(r?w999(r):'zero');return'Rupees '+o.join(' ')+(ps?' and '+w99(ps)+' paise':'')+' only'}
 function prange(){const n=new Date(),y=n.getFullYear(),m=n.getMonth(),z=x=>String(x).padStart(2,'0'),e=(a,b)=>new Date(a,b+1,0).getDate(),p=ui.dp||'fy';if(p=='m')return[y+'-'+z(m+1)+'-01',y+'-'+z(m+1)+'-'+e(y,m)];if(p=='q'){const q=m-m%3;return[y+'-'+z(q+1)+'-01',y+'-'+z(q+3)+'-'+e(y,q+2)]}if(p=='c')return[ui.cf||'',ui.ct||''];const s=m>=3?y:y-1;return[s+'-04-01',(s+1)+'-03-31']}
 function psel(){return`<div class="f" style="min-width:260px"><label>Period<select onchange="ui.dp=this.value;render()">${opts([['m','This month'],['q','This quarter'],['fy','Financial year'],['c','Custom range']],ui.dp||'fy')}</select></label>${ui.dp=='c'?`<label>From<input type="date" value="${ui.cf||''}" onchange="ui.cf=this.value;render()"></label><label>To<input type="date" value="${ui.ct||''}" onchange="ui.ct=this.value;render()"></label>`:''}</div>`}
-function cfRep(r,m,acc){const n=c=>B.net(acc.find(a=>a.code==c)||{code:c,type:'A'},m),oA=acc.filter(a=>a.type=='A'&&!['1000','1010','1500','1510'].includes(a.code)).reduce((s,a)=>s+B.net(a,m),0),oL=acc.filter(a=>a.type=='L'&&a.code!='2200').reduce((s,a)=>s+B.net(a,m),0),op=r.profit-n('1510')-oA+oL,inv=-n('1500'),fin=n('2200')+r.Q;return tbl('cash_flow',['Line','Amount'],[['Net profit',Pp(r.profit)],['Add back: depreciation and other non-cash',Pp(-n('1510'))],['Change in other current assets',Pp(-oA)],['Change in current liabilities',Pp(oL)],['Cash from operating activities',Pp(op)],['Purchase of fixed assets',Pp(inv)],['Cash from investing activities',Pp(inv)],['Loans and equity',Pp(fin)],['Cash from financing activities',Pp(fin)],['Net change in cash',Pp(op+inv+fin)],['Cash and bank at end',Pp(n('1000')+n('1010'))]],[1])}
+function cfRep(){
+  const cf=buildDirectCashFlow(ui.repState?ui.repState.from:'',ui.repState?ui.repState.to:'');
+  const rows=[
+    ['Opening Cash and Bank Balance',Pp(cf.opening)],
+    ['Operating Activities',''],
+    ...cf.operating.map(x=>['  '+x.label,Pp(x.amt)]),
+    ['Net Cash from Operating Activities',Pp(cf.opTotal)],
+    ['Investing Activities',''],
+    ...cf.investing.map(x=>['  '+x.label,Pp(x.amt)]),
+    ['Net Cash from Investing Activities',Pp(cf.invTotal)],
+    ['Financing Activities',''],
+    ...cf.financing.map(x=>['  '+x.label,Pp(x.amt)]),
+    ['Net Cash from Financing Activities',Pp(cf.finTotal)],
+    ['Total Cash Inflow',Pp(cf.totalInflow)],
+    ['Total Cash Outflow',Pp(cf.totalOutflow)],
+    ['Net Cash Flow',Pp(cf.netCashFlow)],
+    ['Closing Cash and Bank Balance',Pp(cf.closing)]
+  ];
+  return tbl('cash_flow',['Particulars','Amount'],rows,[1]);
+}
 const s3=a=>({A:{1000:'Cash and cash equivalents',1010:'Cash and cash equivalents',1100:'Trade receivables',1500:'Property, plant and equipment',1510:'Property, plant and equipment'}[a.code]||'Other current assets',L:{2200:'Long-term borrowings',2000:'Trade payables'}[a.code]||'Other current liabilities',Q:a.code=='3000'?'Share capital':'Other equity',I:a.code=='4100'?'Other income':'Revenue from operations',E:{5000:'Cost of materials and purchases',5100:'Employee benefit expense',5400:'Depreciation'}[a.code]||'Other expenses'}[a.type]);
 function s3Rep(r,m,acc){const g=ty=>{const o={};acc.filter(a=>a.type==ty).forEach(a=>{const x=B.net(a,m);if(x)o[s3(a)]=(o[s3(a)]||0)+x});return Object.entries(o).map(([k,x])=>[k,Pp(x)])};return tbl('schedule_iii',['Schedule III line','Amount'],[['Balance sheet',''],['Equity and liabilities',''],...g('Q'),['Other equity: profit for the period',Pp(r.profit)],...g('L'),['Assets',''],...g('A'),['Statement of profit and loss',''],...g('I'),...g('E'),['Profit for the period',Pp(r.profit)]],[1])}
 function recCard(){const d=B.d();return B.can('write')?`<div class="card"><h3>Recurring journals</h3><div class="f" style="margin-bottom:14px"><label>Name<input id="rn"></label><label>Repeats<select id="re">${opts([['M','Monthly'],['Q','Quarterly'],['Y','Yearly']])}</select></label><label>First date<input id="rd" type="date" value="${today()}"></label><label>Debit<select id="rdr">${accOpts('5200')}</select></label><label>Credit<select id="rcr">${accOpts('1010')}</select></label><label>Amount (₹)<input id="ra"></label><button type="button" onclick="act(async()=>{await B.addRec({name:v('rn'),every:v('re'),next:v('rd'),dr:v('rdr'),cr:v('rcr'),amt:v('ra')});render()})">Save schedule</button></div>${tbl('recurring',['Name','Repeats','Next date','Debit','Credit','Amount'],(d.rec||[]).map(r=>[r.name,r.every,fd(r.next),r.dr,r.cr,Pp(Math.round(Number(r.amt)*100))]),[5])}<div class="m" style="margin-top:10px">Due schedules post automatically when you open the app.</div></div>`:''}

@@ -52,28 +52,56 @@ function mapWorkspaceRow(row, fallbackBizName) {
   };
 }
 
+function normAcctType(raw) {
+  const s = String(raw || '').trim().toUpperCase();
+  if (s === 'A' || s === 'L' || s === 'Q' || s === 'I' || s === 'E') return s;
+  if (s === 'ASSET' || s === 'ASSETS') return 'A';
+  if (s === 'LIABILITY' || s === 'LIABILITIES') return 'L';
+  if (s === 'EQUITY' || s === 'CAPITAL') return 'Q';
+  if (s === 'INCOME' || s === 'REVENUE') return 'I';
+  if (s === 'EXPENSE' || s === 'EXPENSES') return 'E';
+  return s || 'U';
+}
+
+function normIsoDate(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const iso = s.match(/^(\d{4}-\d{2}-\d{2})/);
+  if (iso) return iso[1];
+  const dmy = s.match(/^(\d{2})[-/](\d{2})[-/](\d{4})$/);
+  if (dmy) return `${dmy[3]}-${dmy[2]}-${dmy[1]}`;
+  return s;
+}
+
 function mapAccountRow(row) {
   return {
     id: row.id,
-    code: row.code,
-    name: row.name,
-    type: row.account_type,
+    code: String(row.code ?? '').trim(),
+    name: String(row.name || '').trim(),
+    type: normAcctType(row.account_type),
     sys: !!row.is_system,
     on: row.is_active !== false
   };
 }
 
 function mapVoucherRow(row) {
+  const rawLines = Array.isArray(row.lines) ? row.lines : [];
+  const normLines = rawLines.map((l) => ({
+    ...l,
+    c: String(l && l.c != null ? l.c : (l && l.code != null ? l.code : '')).trim(),
+    dr: Number.isFinite(Number(l && l.dr)) ? Math.round(Number(l.dr)) : 0,
+    cr: Number.isFinite(Number(l && l.cr)) ? Math.round(Number(l.cr)) : 0
+  }));
   return {
     id: row.id,
-    no: row.entry_no,
-    date: row.entry_date,
-    type: row.entry_type,
+    no: String(row.entry_no || '').trim(),
+    date: normIsoDate(row.entry_date),
+    type: String(row.entry_type || 'JOURNAL').trim().toUpperCase(),
     party: row.party || '',
     gstin: row.gstin || '',
     pos: row.pos || '',
     narr: row.narration || '',
-    lines: Array.isArray(row.lines) ? row.lines : [],
+    lines: normLines,
     meta: row.meta && typeof row.meta === 'object' ? row.meta : {},
     k: row.party_kind || undefined,
     ka: Number(row.party_amount || 0),
@@ -83,8 +111,8 @@ function mapVoucherRow(row) {
     att: row.attachment_ref || '',
     src: row.source || '',
     ref: row.import_ref || '',
-    total: Number(row.total_paise || 0),
-    status: row.status || 'POSTED',
+    total: Number.isFinite(Number(row.total_paise)) ? Number(row.total_paise) : 0,
+    status: String(row.status || 'POSTED').trim().toUpperCase(),
     revBy: row.rev_by || undefined,
     revOf: row.rev_of || undefined,
     by: row.created_by_name || '',
@@ -241,7 +269,7 @@ export const supabaseData = {
       auditRes
     ] = await Promise.all([
       supabase.from('chart_of_accounts').select('*').eq('user_id', userId).order('code', { ascending: true }),
-      supabase.from('vouchers').select('*').eq('user_id', userId).order('created_at', { ascending: true }),
+      supabase.from('vouchers').select('*').eq('user_id', userId).order('entry_date', { ascending: true }).order('created_at', { ascending: true }),
       supabase.from('voucher_drafts').select('*').eq('user_id', userId).order('updated_at', { ascending: false }),
       supabase.from('parties').select('*').eq('user_id', userId).order('name', { ascending: true }),
       supabase.from('bank_transactions').select('*').eq('user_id', userId).order('tx_date', { ascending: true }),
