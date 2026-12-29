@@ -8,7 +8,7 @@
   },
   "scripts": {
     "start": "node --env-file-if-exists=.env server.js",
-    "dev": "node server.js",
+    "dev": "node --env-file-if-exists=.env server.js",
     "build": "npm run check",
     "lint": "npm run check",
     "check": "node --check server.js && node --check src/client/supabaseClient.js && node --check src/client/supabaseData.js && node --check src/client/supabaseStorage.js && node --check src/server/middleware/security.js && node --check src/server/middleware/supabase-auth.js && node --check src/server/routes/sheets.js && node --check src/server/routes/admin.js && node --check src/server/services/apps-script.js && node --check workspace/assets/js/workspace.js && node --check workspace/assets/js/supabase-bridge.js && node --check public/assets/js/auth.js && node --check public/assets/js/site.js && node --check public/assets/js/motion.js"

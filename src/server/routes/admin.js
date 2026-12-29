@@ -10,10 +10,17 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 function normalizeSupabaseUrl(raw) {
-  return String(raw || '')
+  const cleaned = String(raw || '')
     .trim()
     .replace(/\/rest\/v1\/?$/i, '')
     .replace(/\/+$/, '');
+  if (!cleaned) return '';
+  try {
+    const parsed = new URL(cleaned);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.origin : '';
+  } catch {
+    return '';
+  }
 }
 
 function getAdminConfig() {
